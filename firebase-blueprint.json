@@ -1,0 +1,128 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "User Account",
+      "description": "Registered account with strict RBAC separation between the sole Owner/Admin (reynaldijulian05@gmail.com) and standard Store Manager users.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Normalized email address of the account"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name of the operator or store staff member"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "user"],
+          "description": "Access role; strictly 'owner' ONLY for verified reynaldijulian05@gmail.com, 'user' for all public registrations"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"],
+          "description": "Operational account status controlled by the Owner/Admin"
+        },
+        "assignedStoreIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "List of store bot IDs the user is authorized to manage stock and social channels for"
+        },
+        "whatsapp": {
+          "type": "string",
+          "description": "Optional mobile / WhatsApp contact number for store staff coordination"
+        },
+        "contactEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Optional secondary or notification contact email address"
+        },
+        "businessNote": {
+          "type": "string",
+          "description": "Optional store role or department note"
+        },
+        "driveAccountFileId": {
+          "type": "string",
+          "description": "Optional Google Drive file ID inside TSNChatbot_Cloud/Accounts/"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 last update timestamp"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "role",
+        "status",
+        "assignedStoreIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreSnapshot": {
+      "title": "Store Inventory and Social Channel Snapshot",
+      "description": "Synchronized store POS catalog, stock levels, and social media channels editable by Owner/Admin and assigned active Store Users.",
+      "type": "object",
+      "properties": {
+        "storeId": {
+          "type": "string",
+          "description": "Store bot identifier matching the document ID (e.g. bot1)"
+        },
+        "storeName": {
+          "type": "string",
+          "description": "Display name of the store"
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Email of the operator who last updated the store catalog"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 timestamp of the last store update"
+        },
+        "catalogJson": {
+          "type": "string",
+          "description": "Serialized store inventory, pricing, payment methods, and social media links"
+        }
+      },
+      "required": [
+        "storeId",
+        "storeName",
+        "updatedByEmail",
+        "updatedAt",
+        "catalogJson"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserAccount"
+      },
+      "description": "Account profiles with strict PII isolation: standard users can only read/create their own 'user' document and update non-privileged profile fields; only verified owner reynaldijulian05@gmail.com can list all accounts, manage store assignments, suspend accounts, or remove users."
+    },
+    "/stores/{storeId}": {
+      "schema": {
+        "$ref": "#/entities/StoreSnapshot"
+      },
+      "description": "Store inventory and social channel records; Owner/Admin has full CRUD, while active assigned Store Users can read and update catalog/stock/social metadata."
+    }
+  }
+}

@@ -1,0 +1,219 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'reynaldijulian05@gmail.com';
+    }
+
+    function isSelf(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9._-]+$');
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 5 &&
+        email.size() <= 160 &&
+        email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isValidIsoDate(val) {
+      return val is string &&
+        val.size() >= 10 &&
+        val.size() <= 40 &&
+        val.matches('^\\d{4}-\\d{2}-\\d{2}T.*$');
+    }
+
+    function isOptionalBoundedString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidStoreIdList(storeIds) {
+      return storeIds is list &&
+        storeIds.size() <= 25 &&
+        (storeIds.size() == 0 || storeIds[0] is string);
+    }
+
+    function hasValidUserAccountFields(data) {
+      return data.keys().hasOnly([
+        'uid',
+        'email',
+        'displayName',
+        'role',
+        'status',
+        'assignedStoreIds',
+        'whatsapp',
+        'contactEmail',
+        'businessNote',
+        'driveAccountFileId',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasAll([
+        'uid',
+        'email',
+        'displayName',
+        'role',
+        'status',
+        'assignedStoreIds',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      isValidEmail(data.email) &&
+      data.displayName is string &&
+      data.displayName.size() >= 1 &&
+      data.displayName.size() <= 100 &&
+      data.role in ['owner', 'user'] &&
+      data.status in ['active', 'suspended'] &&
+      isValidStoreIdList(data.assignedStoreIds) &&
+      isOptionalBoundedString(data, 'whatsapp', 40) &&
+      (!('contactEmail' in data) || isValidEmail(data.contactEmail)) &&
+      isOptionalBoundedString(data, 'businessNote', 200) &&
+      isOptionalBoundedString(data, 'driveAccountFileId', 160) &&
+      isValidIsoDate(data.createdAt) &&
+      isValidIsoDate(data.updatedAt) &&
+      // Strict invariant: ONLY reynaldijulian05@gmail.com may ever hold the 'owner' role
+      (data.role != 'owner' || data.email == 'reynaldijulian05@gmail.com');
+    }
+
+    function isValidSelfUserCreate(userId) {
+      let data = request.resource.data;
+      return request.auth.token.email_verified == true &&
+        hasValidUserAccountFields(data) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.email == request.auth.token.email &&
+        data.status == 'active' &&
+        (isOwner() ? data.role == 'owner' : data.role == 'user');
+    }
+
+    function isValidOwnerUserCreate(userId) {
+      let data = request.resource.data;
+      return hasValidUserAccountFields(data) &&
+        data.uid == userId;
+    }
+
+    function isValidOwnerUserUpdate(userId) {
+      let data = request.resource.data;
+      return hasValidUserAccountFields(data) &&
+        data.uid == resource.data.uid &&
+        data.uid == userId &&
+        data.email == resource.data.email &&
+        data.createdAt == resource.data.createdAt &&
+        // Owner account itself cannot be demoted or suspended
+        (resource.data.email != 'reynaldijulian05@gmail.com' ||
+          (data.role == 'owner' && data.status == 'active'));
+    }
+
+    function isValidSelfUserUpdate(userId) {
+      let data = request.resource.data;
+      let changedKeys = data.diff(resource.data).affectedKeys();
+      return hasValidUserAccountFields(data) &&
+        changedKeys.hasOnly(['displayName', 'whatsapp', 'contactEmail', 'businessNote', 'updatedAt']) &&
+        data.uid == resource.data.uid &&
+        data.uid == userId &&
+        data.email == resource.data.email &&
+        data.role == resource.data.role &&
+        data.status == resource.data.status &&
+        data.assignedStoreIds == resource.data.assignedStoreIds &&
+        data.createdAt == resource.data.createdAt;
+    }
+
+    function getCallerProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveStoreUser() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        getCallerProfile().status == 'active' &&
+        getCallerProfile().role == 'user';
+    }
+
+    function canActiveUserManageStore(storeId) {
+      let profile = getCallerProfile();
+      return isActiveStoreUser() &&
+        ('*' in profile.assignedStoreIds || storeId in profile.assignedStoreIds);
+    }
+
+    function isValidStoreSnapshot(storeId) {
+      let data = request.resource.data;
+      return data.keys().hasOnly([
+        'storeId',
+        'storeName',
+        'updatedByEmail',
+        'updatedAt',
+        'catalogJson'
+      ]) &&
+      data.keys().hasAll([
+        'storeId',
+        'storeName',
+        'updatedByEmail',
+        'updatedAt',
+        'catalogJson'
+      ]) &&
+      data.storeId == storeId &&
+      data.storeName is string &&
+      data.storeName.size() >= 1 &&
+      data.storeName.size() <= 120 &&
+      isValidEmail(data.updatedByEmail) &&
+      isValidIsoDate(data.updatedAt) &&
+      data.catalogJson is string &&
+      data.catalogJson.size() >= 2 &&
+      data.catalogJson.size() <= 200000;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Default deny safety net for all unspecified paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner() || isSelf(userId));
+      allow list: if isOwner();
+      allow create: if isValidId(userId) && (
+        (isSelf(userId) && isValidSelfUserCreate(userId)) ||
+        (isOwner() && isValidOwnerUserCreate(userId))
+      );
+      allow update: if isValidId(userId) && (
+        (isOwner() && isValidOwnerUserUpdate(userId)) ||
+        (isSelf(userId) && !isOwner() && isValidSelfUserUpdate(userId))
+      );
+      allow delete: if isValidId(userId) &&
+        isOwner() &&
+        resource.data.email != 'reynaldijulian05@gmail.com';
+    }
+
+    match /stores/{storeId} {
+      allow get: if isValidId(storeId) && (isOwner() || canActiveUserManageStore(storeId));
+      allow list: if isOwner();
+      allow create: if isValidId(storeId) && isOwner() && isValidStoreSnapshot(storeId);
+      allow update: if isValidId(storeId) &&
+        isValidStoreSnapshot(storeId) &&
+        (isOwner() || canActiveUserManageStore(storeId));
+      allow delete: if isValidId(storeId) && isOwner();
+    }
+  }
+}

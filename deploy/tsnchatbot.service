@@ -1,0 +1,31 @@
+# Linux systemd unit for running TSNChatbot 24/7 on Ubuntu/Debian VPS
+# Install:
+#   sudo cp deploy/tsnchatbot.service /etc/systemd/system/tsnchatbot.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now tsnchatbot
+#   sudo systemctl status tsnchatbot
+
+[Unit]
+Description=TSNChatbot Multi-Tenant Discord Bot Control Station (24/7)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/tsnchatbot
+EnvironmentFile=/opt/tsnchatbot/.env
+Environment=NODE_ENV=production
+Environment=PORT=3000
+ExecStart=/usr/bin/npm run start
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/tsnchatbot/data
+
+[Install]
+WantedBy=multi-user.target
