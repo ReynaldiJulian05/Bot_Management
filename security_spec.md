@@ -11,16 +11,20 @@
   - `get`: Owner OR `request.auth.uid == userId` (strict PII isolation — no cross-user profile reading).
   - `list`: Owner ONLY.
   - `create`: Authenticated self-registration (`request.auth.uid == userId`) OR Owner.
-    - Non-owner create MUST enforce `role == 'user'`, `status == 'active'`, `email == request.auth.token.email`, `uid == userId`, bounded `assignedStoreIds`, and strict `hasOnly` field allowlist.
-    - Owner self-create enforces `role == 'owner'`, `email == 'reynaldijulian05@gmail.com'`, `status == 'active'`.
+    - Non-owner create MUST enforce `role == 'user'`, `status == 'active'`, `email == request.auth.token.email`, `uid == userId`, empty initial `assignedStoreIds` on public Google signup, and strict `hasOnly` field allowlist.
+    - Owner self-create enforces `role == 'owner'`, `accountCategory == 'platform_owner'`, `email == 'reynaldijulian05@gmail.com'`, `status == 'active'`.
   - `update`:
-    - Owner can update `displayName`, `status`, `assignedStoreIds`, `whatsapp`, `businessNote`, `driveAccountFileId`, `updatedAt`, while keeping `uid`, `email`, `createdAt` immutable and ensuring `role == 'owner'` is ONLY allowed when `email == 'reynaldijulian05@gmail.com'`.
-    - Standard `user` self-update (`request.auth.uid == userId && !isOwner()`) can ONLY touch `displayName`, `whatsapp`, `businessNote`, `updatedAt` (diff allowlist prevents Shadow Update of `role`, `status`, `assignedStoreIds`, `email`, `uid`, `createdAt`).
+    - Owner can update `displayName`, `status`, `assignedStoreIds`, `accountCategory`, `whatsapp`, `businessNote`, `driveAccountFileId`, `updatedAt`, while keeping `uid`, `email`, `createdAt` immutable and ensuring `role == 'owner'` is ONLY allowed when `email == 'reynaldijulian05@gmail.com'`.
+    - Standard `user` self-update (`request.auth.uid == userId && !isOwner()`) can ONLY touch `displayName`, `whatsapp`, `contactEmail`, `businessNote`, `updatedAt`.
   - `delete`: Owner ONLY, and Owner cannot delete the `reynaldijulian05@gmail.com` record.
 - **`/stores/{storeId}`**:
-  - `read`: Owner OR active registered `user` (verified via `/users/$(request.auth.uid)` with `status == 'active'`).
+  - `read`: Owner OR active user whose explicit `assignedStoreIds` includes `storeId` (never `'*'`).
   - `create`, `delete`: Owner ONLY.
-  - `update`: Owner OR active `user` whose `assignedStoreIds` includes `'*'` or `storeId`, with bounded payload size (`catalogJson.size() <= 200000`).
+  - `update`: Owner OR active user assigned to `storeId`, with bounded payload size (`catalogJson.size() <= 200000`).
+- **`/workerBindings/{bindingId}`**:
+  - Owner OR owning Business Owner (`ownerUid == request.auth.uid`) may manage up to 3 worker slots per store.
+- **`/storeRequests/{requestId}`**:
+  - Business Owner creates with `status == 'pending_owner_approval'` and can read own requests; Platform Owner exclusively reviews/approves.
 - **Default Deny**: All other paths explicitly denied (`allow read, write: if false;`).
 
 ## Dirty Dozen Red-Team Checklist

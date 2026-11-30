@@ -3,62 +3,10 @@ import type {
   DailyBackupScheduleConfig,
   DailyBackupStatusSnapshot,
   DriveArchiveFile,
-  GeminiDailyUsageSnapshot,
-  GeminiUsageQuotaConfig,
   OrderRecord,
   StoreBot,
 } from '../types';
 import type { UserDriveFolderIds } from '../components/DriveCloudView';
-
-export async function fetchGeminiUsageSnapshot(
-  sessionToken: string
-): Promise<GeminiDailyUsageSnapshot> {
-  const res = await fetch('/api/telemetry/gemini-usage', {
-    headers: {
-      Authorization: `Bearer ${sessionToken}`,
-    },
-  });
-  const data = (await res.json()) as GeminiDailyUsageSnapshot & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'Failed to load Gemini AI usage telemetry.');
-  }
-  return data;
-}
-
-export async function updateGeminiUsageQuotas(
-  sessionToken: string,
-  quotas: Partial<GeminiUsageQuotaConfig>
-): Promise<GeminiDailyUsageSnapshot> {
-  const res = await fetch('/api/telemetry/gemini-usage/quotas', {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${sessionToken}`,
-    },
-    body: JSON.stringify(quotas),
-  });
-  const data = (await res.json()) as GeminiDailyUsageSnapshot & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'Failed to update Gemini usage quotas.');
-  }
-  return data;
-}
-
-export async function resetGeminiUsageCountersApi(
-  sessionToken: string
-): Promise<GeminiDailyUsageSnapshot> {
-  const res = await fetch('/api/telemetry/gemini-usage/reset', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${sessionToken}`,
-    },
-  });
-  const data = (await res.json()) as GeminiDailyUsageSnapshot & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'Failed to reset Gemini usage counters.');
-  }
-  return data;
-}
 
 export async function fetchDailyBackupStatus(
   sessionToken: string,

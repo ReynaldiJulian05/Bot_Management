@@ -17,7 +17,10 @@ import {
   validatePasswordChangeInput,
   validateProfileSettingsInput,
 } from '../utils/accountSettingsLogic';
-import { normalizeEmail } from '../utils/rbacLogic';
+import {
+  normalizeEmail,
+  resolveAccountCategory,
+} from '../utils/rbacLogic';
 
 interface AccountSettingsViewProps {
   currentAccount: UserAccountProfile;
@@ -48,6 +51,13 @@ export function AccountSettingsView({
   onOpenDriveAccounts,
 }: AccountSettingsViewProps) {
   const isOwner = currentAccount.role === 'owner';
+  const accountCategory = resolveAccountCategory(currentAccount);
+  const categoryLabel =
+    accountCategory === 'platform_owner'
+      ? 'Platform Owner (Full Governance)'
+      : accountCategory === 'business_owner'
+        ? 'Business Owner (Isolated Fleet)'
+        : 'Bound Worker (POS, Simulator & Tracking)';
   const canEditLoginEmail =
     !isOwner && currentAccount.authProvider === 'password';
   const hasExistingPassword = Boolean(currentAccount.hasPassword);
@@ -213,7 +223,7 @@ export function AccountSettingsView({
           </p>
         </div>
         <div className="text-xs text-slate-500 font-mono">
-          {isOwner ? 'Owner / Admin' : 'Store User'} · UID {currentAccount.uid}
+          {categoryLabel} · UID {currentAccount.uid}
         </div>
       </div>
 
@@ -616,7 +626,7 @@ export function AccountSettingsView({
               <div className="flex items-center justify-between gap-3">
                 <dt className="text-slate-500">Account Role</dt>
                 <dd className="font-semibold text-slate-900">
-                  {isOwner ? 'Owner / Admin (Full Platform)' : 'Store User (Stock & Social)'}
+                  {categoryLabel}
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-3">

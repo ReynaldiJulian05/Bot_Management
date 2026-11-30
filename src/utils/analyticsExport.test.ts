@@ -14,7 +14,7 @@ import {
   computeAnalyticsSummary,
   extractCustomerQueryCategories,
 } from './analyticsLogic';
-import { INITIAL_DRIVE_ARCHIVE, INITIAL_ORDERS, INITIAL_STORES } from '../data/seedStores';
+import { INITIAL_DRIVE_ARCHIVE, INITIAL_ORDERS, INITIAL_STORES } from './testFixtures';
 
 test('buildAnalyticsCsvReport produces structured CSV containing monthly summaries, top products, orders, and interactions for scoped store', () => {
   const scopeId = 'bot1';

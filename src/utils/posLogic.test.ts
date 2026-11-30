@@ -13,6 +13,7 @@ import type { PaymentMethodConfig, StoreBot } from '../types';
 
 const sampleStore: StoreBot = {
   id: 'bot1',
+  ownerUid: 'owner-biz-1',
   storeName: 'Nusantara Android',
   businessType: 'Android Seller',
   ownerName: 'Raka',

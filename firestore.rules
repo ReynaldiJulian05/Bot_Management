@@ -57,11 +57,23 @@ service cloud.firestore {
         'email',
         'displayName',
         'role',
+        'accountCategory',
         'status',
         'assignedStoreIds',
         'whatsapp',
         'contactEmail',
         'businessNote',
+        'dateOfBirth',
+        'nationality',
+        'businessType',
+        'businessDescription',
+        'hasPhysicalStore',
+        'storeLocation',
+        'onlineStoreUrl',
+        'businessRegistrationId',
+        'targetStoreId',
+        'jobRole',
+        'employerOwnerUid',
         'driveAccountFileId',
         'createdAt',
         'updatedAt'
@@ -82,16 +94,29 @@ service cloud.firestore {
       data.displayName.size() >= 1 &&
       data.displayName.size() <= 100 &&
       data.role in ['owner', 'user'] &&
+      (!('accountCategory' in data) || data.accountCategory in ['platform_owner', 'business_owner', 'worker']) &&
       data.status in ['active', 'suspended'] &&
       isValidStoreIdList(data.assignedStoreIds) &&
       isOptionalBoundedString(data, 'whatsapp', 40) &&
       (!('contactEmail' in data) || isValidEmail(data.contactEmail)) &&
       isOptionalBoundedString(data, 'businessNote', 200) &&
+      isOptionalBoundedString(data, 'dateOfBirth', 20) &&
+      isOptionalBoundedString(data, 'nationality', 60) &&
+      isOptionalBoundedString(data, 'businessType', 80) &&
+      isOptionalBoundedString(data, 'businessDescription', 400) &&
+      (!('hasPhysicalStore' in data) || data.hasPhysicalStore is bool) &&
+      isOptionalBoundedString(data, 'storeLocation', 200) &&
+      isOptionalBoundedString(data, 'onlineStoreUrl', 200) &&
+      isOptionalBoundedString(data, 'businessRegistrationId', 80) &&
+      isOptionalBoundedString(data, 'targetStoreId', 40) &&
+      isOptionalBoundedString(data, 'jobRole', 80) &&
+      isOptionalBoundedString(data, 'employerOwnerUid', 128) &&
       isOptionalBoundedString(data, 'driveAccountFileId', 160) &&
       isValidIsoDate(data.createdAt) &&
       isValidIsoDate(data.updatedAt) &&
-      // Strict invariant: ONLY reynaldijulian05@gmail.com may ever hold the 'owner' role
-      (data.role != 'owner' || data.email == 'reynaldijulian05@gmail.com');
+      // Strict invariant: ONLY reynaldijulian05@gmail.com may ever hold the 'owner' role or platform_owner category
+      (data.role != 'owner' || data.email == 'reynaldijulian05@gmail.com') &&
+      (!('accountCategory' in data) || data.accountCategory != 'platform_owner' || data.email == 'reynaldijulian05@gmail.com');
     }
 
     function isValidSelfUserCreate(userId) {
@@ -102,7 +127,9 @@ service cloud.firestore {
         data.uid == request.auth.uid &&
         data.email == request.auth.token.email &&
         data.status == 'active' &&
-        (isOwner() ? data.role == 'owner' : data.role == 'user');
+        (isOwner()
+          ? (data.role == 'owner' && (!('accountCategory' in data) || data.accountCategory == 'platform_owner'))
+          : (data.role == 'user' && data.assignedStoreIds.size() == 0));
     }
 
     function isValidOwnerUserCreate(userId) {
@@ -118,7 +145,6 @@ service cloud.firestore {
         data.uid == userId &&
         data.email == resource.data.email &&
         data.createdAt == resource.data.createdAt &&
-        // Owner account itself cannot be demoted or suspended
         (resource.data.email != 'reynaldijulian05@gmail.com' ||
           (data.role == 'owner' && data.status == 'active'));
     }
@@ -132,6 +158,7 @@ service cloud.firestore {
         data.uid == userId &&
         data.email == resource.data.email &&
         data.role == resource.data.role &&
+        (!('accountCategory' in resource.data) || data.accountCategory == resource.data.accountCategory) &&
         data.status == resource.data.status &&
         data.assignedStoreIds == resource.data.assignedStoreIds &&
         data.createdAt == resource.data.createdAt;
@@ -148,16 +175,17 @@ service cloud.firestore {
         getCallerProfile().role == 'user';
     }
 
-    function canActiveUserManageStore(storeId) {
+    function canActiveUserAccessStore(storeId) {
       let profile = getCallerProfile();
       return isActiveStoreUser() &&
-        ('*' in profile.assignedStoreIds || storeId in profile.assignedStoreIds);
+        (storeId in profile.assignedStoreIds);
     }
 
     function isValidStoreSnapshot(storeId) {
       let data = request.resource.data;
       return data.keys().hasOnly([
         'storeId',
+        'ownerUid',
         'storeName',
         'updatedByEmail',
         'updatedAt',
@@ -171,6 +199,7 @@ service cloud.firestore {
         'catalogJson'
       ]) &&
       data.storeId == storeId &&
+      isOptionalBoundedString(data, 'ownerUid', 128) &&
       data.storeName is string &&
       data.storeName.size() >= 1 &&
       data.storeName.size() <= 120 &&
@@ -179,6 +208,78 @@ service cloud.firestore {
       data.catalogJson is string &&
       data.catalogJson.size() >= 2 &&
       data.catalogJson.size() <= 200000;
+    }
+
+    function isValidWorkerBindingDoc(bindingId) {
+      let data = request.resource.data;
+      return data.keys().hasOnly([
+        'id',
+        'storeId',
+        'ownerUid',
+        'workerEmail',
+        'inviteCode',
+        'jobRole',
+        'status',
+        'autoLoginEnabled',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasAll([
+        'id',
+        'storeId',
+        'ownerUid',
+        'workerEmail',
+        'inviteCode',
+        'jobRole',
+        'status',
+        'autoLoginEnabled',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.id == bindingId &&
+      isValidId(data.storeId) &&
+      isValidId(data.ownerUid) &&
+      data.workerEmail is string &&
+      data.workerEmail.size() >= 1 &&
+      data.workerEmail.size() <= 160 &&
+      data.inviteCode is string &&
+      data.inviteCode.size() >= 6 &&
+      data.inviteCode.size() <= 40 &&
+      data.jobRole is string &&
+      data.jobRole.size() >= 2 &&
+      data.jobRole.size() <= 80 &&
+      data.status in ['pending_registration', 'active', 'revoked'] &&
+      data.autoLoginEnabled is bool &&
+      isValidIsoDate(data.createdAt) &&
+      isValidIsoDate(data.updatedAt);
+    }
+
+    function isValidStoreRequestDoc(requestId) {
+      let data = request.resource.data;
+      return data.keys().hasOnly([
+        'id',
+        'requesterUid',
+        'requesterEmail',
+        'proposedStoreName',
+        'status',
+        'createdAt'
+      ]) &&
+      data.keys().hasAll([
+        'id',
+        'requesterUid',
+        'requesterEmail',
+        'proposedStoreName',
+        'status',
+        'createdAt'
+      ]) &&
+      data.id == requestId &&
+      isValidId(data.requesterUid) &&
+      isValidEmail(data.requesterEmail) &&
+      data.proposedStoreName is string &&
+      data.proposedStoreName.size() >= 2 &&
+      data.proposedStoreName.size() <= 100 &&
+      data.status in ['pending_owner_approval', 'approved', 'rejected'] &&
+      isValidIsoDate(data.createdAt);
     }
 
     // ===============================================================
@@ -207,13 +308,48 @@ service cloud.firestore {
     }
 
     match /stores/{storeId} {
-      allow get: if isValidId(storeId) && (isOwner() || canActiveUserManageStore(storeId));
+      allow get: if isValidId(storeId) && (isOwner() || canActiveUserAccessStore(storeId));
       allow list: if isOwner();
       allow create: if isValidId(storeId) && isOwner() && isValidStoreSnapshot(storeId);
       allow update: if isValidId(storeId) &&
         isValidStoreSnapshot(storeId) &&
-        (isOwner() || canActiveUserManageStore(storeId));
+        (isOwner() || canActiveUserAccessStore(storeId));
       allow delete: if isValidId(storeId) && isOwner();
+    }
+
+    match /workerBindings/{bindingId} {
+      allow get: if isValidId(bindingId) && (
+        isOwner() ||
+        (isActiveStoreUser() && resource.data.ownerUid == request.auth.uid)
+      );
+      allow list: if isOwner();
+      allow create: if isValidId(bindingId) &&
+        isValidWorkerBindingDoc(bindingId) &&
+        (isOwner() || (
+          isActiveStoreUser() &&
+          getCallerProfile().accountCategory == 'business_owner' &&
+          request.resource.data.ownerUid == request.auth.uid &&
+          request.resource.data.storeId in getCallerProfile().assignedStoreIds
+        ));
+      allow update: if isValidId(bindingId) &&
+        isValidWorkerBindingDoc(bindingId) &&
+        (isOwner() || (isActiveStoreUser() && resource.data.ownerUid == request.auth.uid));
+      allow delete: if isValidId(bindingId) && (isOwner() || (isActiveStoreUser() && resource.data.ownerUid == request.auth.uid));
+    }
+
+    match /storeRequests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isOwner() ||
+        (isActiveStoreUser() && resource.data.requesterUid == request.auth.uid)
+      );
+      allow list: if isOwner();
+      allow create: if isValidId(requestId) &&
+        isValidStoreRequestDoc(requestId) &&
+        isActiveStoreUser() &&
+        request.resource.data.requesterUid == request.auth.uid &&
+        request.resource.data.status == 'pending_owner_approval';
+      allow update: if isValidId(requestId) && isOwner() && isValidStoreRequestDoc(requestId);
+      allow delete: if isValidId(requestId) && isOwner();
     }
   }
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { INITIAL_DRIVE_ARCHIVE, INITIAL_ORDERS, INITIAL_STORES } from '../data/seedStores';
+import { INITIAL_DRIVE_ARCHIVE, INITIAL_ORDERS, INITIAL_STORES } from './testFixtures';
 import { aggregateCustomerCrmProfiles } from './customerCrmLogic';
 import { runStationGlobalSearch } from './stationGlobalSearch';
 
@@ -78,4 +78,135 @@ describe('stationGlobalSearch', () => {
       assert.equal(item.stockStatus, 'low_stock');
     }
   });
+
+  it('narrows results by storeId, date range, and activityType both with and without a text query', () => {
+    const sampleOrder = INITIAL_ORDERS[0];
+    const sampleDate = sampleOrder.createdAt.slice(0, 10);
+
+    const storeOnly = runStationGlobalSearch({
+      query: '',
+      filters: { storeId: sampleOrder.storeId },
+      stores: INITIAL_STORES,
+      orders: INITIAL_ORDERS,
+      crmCustomers,
+    });
+    assert.ok(storeOnly.hasActiveFilters);
+    assert.ok(storeOnly.orders.length > 0);
+    assert.ok(storeOnly.orders.every((m) => m.order.storeId === sampleOrder.storeId));
+    assert.ok(storeOnly.inventory.every((m) => m.storeId === sampleOrder.storeId));
+
+    const outOfRange = runStationGlobalSearch({
+      query: '',
+      filters: { storeId: sampleOrder.storeId, dateFrom: '2020-01-01', dateTo: '2020-01-02' },
+      stores: INITIAL_STORES,
+      orders: INITIAL_ORDERS,
+      crmCustomers,
+    });
+    assert.equal(outOfRange.orders.length, 0);
+    assert.equal(outOfRange.inventory.length, 0);
+
+    const inRange = runStationGlobalSearch({
+      query: '',
+      filters: { storeId: sampleOrder.storeId, dateFrom: sampleDate, dateTo: sampleDate },
+      stores: INITIAL_STORES,
+      orders: INITIAL_ORDERS,
+      crmCustomers,
+    });
+    assert.ok(inRange.orders.some((m) => m.order.orderId === sampleOrder.orderId));
+
+    const activityRes = runStationGlobalSearch({
+      query: '',
+      filters: { activityType: 'daily_backup_completed' },
+      stores: INITIAL_STORES,
+      orders: INITIAL_ORDERS,
+      crmCustomers,
+      systemActivityLogs: [
+        {
+          id: 'act-1',
+          category: 'daily_backup_completed',
+          actor: 'Owner',
+          storeId: 'bot1',
+          storeName: 'Nusantara Android Center',
+          title: 'Daily Backup Archive Completed',
+          detail: 'Archived to /Backups/bot1/',
+          timestamp: '2026-11-28T07:10:00.000Z',
+        },
+        {
+          id: 'act-2',
+          category: 'webhook_tested',
+          actor: 'Owner',
+          storeId: 'bot2',
+          storeName: 'Kilat Pulsa & PPOB',
+          title: 'Webhook Tested',
+          detail: 'HTTP 204',
+          timestamp: '2026-11-28T07:12:00.000Z',
+        },
+      ],
+    });
+    assert.equal(activityRes.counts.activity, 1);
+    assert.equal(activityRes.activities[0].entry.id, 'act-1');
+    assert.equal(activityRes.orders.length, 0);
+  });
+
+  it('activates category-browse filtering when a category tab is selected without query text', () => {
+    const sampleActivities = [
+      {
+        id: 'act-browse-1',
+        category: 'daily_backup_completed' as const,
+        actor: 'Owner',
+        storeId: 'bot1',
+        storeName: 'Nusantara Android Center',
+        title: 'Store Status Updated',
+        detail: 'Set online',
+        timestamp: '2026-11-28T09:00:00.000Z',
+      },
+    ];
+
+    const invRes = runStationGlobalSearch({
+      query: '',
+      scope: 'inventory',
+      stores: INITIAL_STORES,
+      orders: INITIAL_ORDERS,
+      crmCustomers,
+      systemActivityLogs: sampleActivities,
+    });
+    assert.ok(invRes.counts.inventory > 0);
+    assert.ok(invRes.inventory.length > 0);
+    assert.equal(invRes.orders.length, 0);
+    assert.equal(invRes.customers.length, 0);
+    assert.equal(invRes.activities.length, 0);
+
+    const ordersRes = runStationGlobalSearch({
+      query: '',
+      scope: 'orders',
+      stores: INITIAL_STORES,
+      orders: INITIAL_ORDERS,
+      crmCustomers,
+      systemActivityLogs: sampleActivities,
+    });
+    assert.equal(ordersRes.orders.length, INITIAL_ORDERS.length);
+    assert.equal(ordersRes.inventory.length, 0);
+
+    const crmRes = runStationGlobalSearch({
+      query: '',
+      scope: 'crm',
+      stores: INITIAL_STORES,
+      orders: INITIAL_ORDERS,
+      crmCustomers,
+      systemActivityLogs: sampleActivities,
+    });
+    assert.equal(crmRes.customers.length, crmCustomers.length);
+
+    const actRes = runStationGlobalSearch({
+      query: '',
+      scope: 'activity',
+      stores: INITIAL_STORES,
+      orders: INITIAL_ORDERS,
+      crmCustomers,
+      systemActivityLogs: sampleActivities,
+    });
+    assert.equal(actRes.activities.length, 1);
+  });
 });
+
+

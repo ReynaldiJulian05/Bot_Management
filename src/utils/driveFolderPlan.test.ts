@@ -16,7 +16,7 @@ test('normalizeStoreIdsForDrive deduplicates, lowercases, and strips unsafe path
 
 test('buildDriveSubfolderPlan plans all 5 roots, 4 subfolders per store bot, and Accounts owner/users', () => {
   const plan = buildDriveSubfolderPlan(['bot1', 'bot2', 'bot3']);
-  assert.equal(plan.containerName, 'TSNChatbot_Cloud');
+  assert.equal(plan.containerName, 'AppProgram');
   assert.deepEqual(plan.rootCategories, [
     'AppStorage',
     'Logs',
@@ -30,7 +30,7 @@ test('buildDriveSubfolderPlan plans all 5 roots, 4 subfolders per store bot, and
   assert.equal(plan.totalFoldersToEnsure, 19);
 
   const paths = plan.subfolders.map((s) => s.displayPath);
-  assert.equal(paths.includes('App Storage/bot1/'), true);
+  assert.equal(paths.includes('AppStorage/bot1/'), true);
   assert.equal(paths.includes('Logs/bot2/'), true);
   assert.equal(paths.includes('UserData/bot3/'), true);
   assert.equal(paths.includes('Backups/bot1/'), true);
@@ -43,7 +43,7 @@ test('buildDriveSubfolderPlan supports single new store bot provisioning without
   assert.equal(plan.subfolders.length, 4);
   assert.deepEqual(
     plan.subfolders.map((s) => s.displayPath),
-    ['App Storage/bot4/', 'Logs/bot4/', 'UserData/bot4/', 'Backups/bot4/']
+    ['AppStorage/bot4/', 'Logs/bot4/', 'UserData/bot4/', 'Backups/bot4/']
   );
 });
 

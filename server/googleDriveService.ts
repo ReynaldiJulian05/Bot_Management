@@ -16,8 +16,11 @@ import {
 } from '../src/utils/driveFolderPlan';
 
 import {
+  DEFAULT_APP_PROGRAM_FOLDER_ID,
+  DRIVE_CONTAINER_NAME,
   buildMasterDriveEnvSnippet,
   extractGoogleDriveFolderId,
+  validateDriveFolderMoveInput,
 } from '../src/utils/driveFolderId';
 
 const LOCAL_MIRROR_ROOT = path.resolve(process.cwd(), 'data', 'drive-mirror');
@@ -39,12 +42,26 @@ export interface VerifiedDriveRootMeta {
   verifiedAt: string;
 }
 
+export interface MoveDriveFolderResult {
+  movedFolder: {
+    id: string;
+    name: string;
+    webViewLink: string;
+    previousParents: string[];
+    parents: string[];
+  };
+  destinationFolder: VerifiedDriveRootMeta;
+  alreadyInDestination: boolean;
+  autoNormalizedDestination: boolean;
+  movedAt: string;
+}
+
 export interface ArrangeFromAppStorageResult {
   verifiedRoot: VerifiedDriveRootMeta;
   folders: DriveRootFolderMap;
   extraFolders: {
-    StoreConfigs: string;
-    StoreConfigsLink: string;
+    AppStorage: string;
+    AppStorageLink: string;
     Notifications: string;
     NotificationsLink: string;
     EnvTemplates: string;
@@ -57,8 +74,11 @@ export interface ArrangeFromAppStorageResult {
 }
 
 function getPrivateRootFolderIds(): DriveRootFolderMap {
+  const configuredAppStorage = extractGoogleDriveFolderId(
+    process.env.GOOGLE_DRIVE_APP_STORAGE_ID ?? ''
+  );
   return {
-    AppStorage: extractGoogleDriveFolderId(process.env.GOOGLE_DRIVE_APP_STORAGE_ID ?? ''),
+    AppStorage: configuredAppStorage || DEFAULT_APP_PROGRAM_FOLDER_ID,
     Logs: extractGoogleDriveFolderId(process.env.GOOGLE_DRIVE_LOGS_ID ?? ''),
     UserData: extractGoogleDriveFolderId(process.env.GOOGLE_DRIVE_USERDATA_ID ?? ''),
     Backups: extractGoogleDriveFolderId(process.env.GOOGLE_DRIVE_BACKUPS_ID ?? ''),
@@ -124,7 +144,7 @@ async function verifyOAuthFolderById(
 
   return {
     id: meta.id || cleanId,
-    name: meta.name || 'App Storage',
+    name: meta.name || DRIVE_CONTAINER_NAME,
     webViewLink: meta.webViewLink || buildDriveFolderUrl(cleanId),
     verifiedAt: new Date().toISOString(),
   };
@@ -394,10 +414,7 @@ export class GoogleDriveArchiveService {
     if (rootCategory !== 'AppStorage' && roots[rootCategory]) return roots[rootCategory];
     if (!roots.AppStorage) return null;
 
-    const folderName =
-      rootCategory === 'AppStorage'
-        ? 'StoreConfigs'
-        : DRIVE_ROOT_DISPLAY_NAMES[rootCategory];
+    const folderName = DRIVE_ROOT_DISPLAY_NAMES[rootCategory];
 
     const childMeta = await this.ensureServiceAccountChildFolder(
       drive,
@@ -408,8 +425,8 @@ export class GoogleDriveArchiveService {
   }
 
   /**
-   * Verifies the master App Storage folder ID directly against Google Drive,
-   * rearranges/creates all required category folders (App Storage, Logs, UserData, Backups, Accounts, Notifications)
+   * Verifies the master AppProgram folder ID (1d4R-buIdLFUH4If0kVbBBBSfV48K2WpT) directly against Google Drive,
+   * rearranges/creates all library-ID category folders (AppStorage, Logs, UserData, Backups, Accounts, Notifications, EnvTemplates)
    * and per-bot / Accounts subfolders inside it, and returns the verified map + clean .env snippet.
    */
   public async verifyAndArrangeFromAppStorage(params: {
@@ -438,7 +455,7 @@ export class GoogleDriveArchiveService {
       const verifiedRoot = await verifyOAuthFolderById(token, masterId);
 
       const [
-        storeConfigsMeta,
+        appStorageMeta,
         logsMeta,
         userDataMeta,
         backupsMeta,
@@ -446,7 +463,7 @@ export class GoogleDriveArchiveService {
         notificationsMeta,
         envTemplatesMeta,
       ] = await Promise.all([
-        ensureOAuthFolderMeta(token, 'StoreConfigs', verifiedRoot.id),
+        ensureOAuthFolderMeta(token, 'AppStorage', verifiedRoot.id),
         ensureOAuthFolderMeta(token, 'Logs', verifiedRoot.id),
         ensureOAuthFolderMeta(token, 'UserData', verifiedRoot.id),
         ensureOAuthFolderMeta(token, 'Backups', verifiedRoot.id),
@@ -464,7 +481,7 @@ export class GoogleDriveArchiveService {
       };
 
       const categoryParents: Record<DriveRootCategory, string> = {
-        AppStorage: storeConfigsMeta.id,
+        AppStorage: appStorageMeta.id,
         Logs: logsMeta.id,
         UserData: userDataMeta.id,
         Backups: backupsMeta.id,
@@ -490,10 +507,7 @@ export class GoogleDriveArchiveService {
             return {
               rootCategory: item.rootCategory,
               folderName: item.folderName,
-              displayPath:
-                item.rootCategory === 'AppStorage'
-                  ? `StoreConfigs/${item.folderName}/`
-                  : item.displayPath,
+              displayPath: item.displayPath,
               folderId: meta.id,
               webViewLink: meta.webViewLink,
               created: meta.created,
@@ -512,16 +526,17 @@ export class GoogleDriveArchiveService {
       // Upload a strictly secret-free folder map manifest into EnvTemplates/ for folder management reference
       const manifestPayload = JSON.stringify(
         {
-          note: 'Secret-free TSNChatbot Google Drive folder map. Never store API keys, Discord tokens, or passwords in Drive.',
+          note: 'Secret-free TSNChatbot Google Drive AppProgram folder map. Never store API keys, Discord tokens, or passwords in Drive.',
           verifiedAt: verifiedRoot.verifiedAt,
-          masterAppStorage: {
+          masterAppProgram: {
             envVar: 'GOOGLE_DRIVE_APP_STORAGE_ID',
+            libraryFolder: DRIVE_CONTAINER_NAME,
             id: verifiedRoot.id,
             name: verifiedRoot.name,
             webViewLink: verifiedRoot.webViewLink,
           },
           categoryFolders: {
-            StoreConfigs: storeConfigsMeta.id,
+            AppStorage: appStorageMeta.id,
             Logs: logsMeta.id,
             UserData: userDataMeta.id,
             Backups: backupsMeta.id,
@@ -547,7 +562,7 @@ export class GoogleDriveArchiveService {
       ).catch(() => null);
 
       const summary = summarizeProvisionedResults([
-        storeConfigsMeta,
+        appStorageMeta,
         logsMeta,
         userDataMeta,
         backupsMeta,
@@ -572,8 +587,8 @@ export class GoogleDriveArchiveService {
         verifiedRoot,
         folders: roots,
         extraFolders: {
-          StoreConfigs: storeConfigsMeta.id,
-          StoreConfigsLink: storeConfigsMeta.webViewLink,
+          AppStorage: appStorageMeta.id,
+          AppStorageLink: appStorageMeta.webViewLink,
           Notifications: notificationsMeta.id,
           NotificationsLink: notificationsMeta.webViewLink,
           EnvTemplates: envTemplatesMeta.id,
@@ -585,6 +600,7 @@ export class GoogleDriveArchiveService {
         envSnippet: buildMasterDriveEnvSnippet({
           appStorageFolderId: verifiedRoot.id,
           derivedFolders: {
+            AppStorage: appStorageMeta.id,
             Logs: logsMeta.id,
             UserData: userDataMeta.id,
             Backups: backupsMeta.id,
@@ -618,13 +634,13 @@ export class GoogleDriveArchiveService {
 
     const verifiedRoot: VerifiedDriveRootMeta = {
       id: fileMeta.id || masterId,
-      name: fileMeta.name || 'App Storage',
+      name: fileMeta.name || DRIVE_CONTAINER_NAME,
       webViewLink: fileMeta.webViewLink || buildDriveFolderUrl(masterId),
       verifiedAt: new Date().toISOString(),
     };
 
     const [
-      storeConfigsMeta,
+      appStorageMeta,
       logsMeta,
       userDataMeta,
       backupsMeta,
@@ -632,7 +648,7 @@ export class GoogleDriveArchiveService {
       notificationsMeta,
       envTemplatesMeta,
     ] = await Promise.all([
-      this.ensureServiceAccountChildFolder(drive, verifiedRoot.id, 'StoreConfigs'),
+      this.ensureServiceAccountChildFolder(drive, verifiedRoot.id, 'AppStorage'),
       this.ensureServiceAccountChildFolder(drive, verifiedRoot.id, 'Logs'),
       this.ensureServiceAccountChildFolder(drive, verifiedRoot.id, 'UserData'),
       this.ensureServiceAccountChildFolder(drive, verifiedRoot.id, 'Backups'),
@@ -650,7 +666,7 @@ export class GoogleDriveArchiveService {
     };
 
     const categoryParents: Record<DriveRootCategory, string> = {
-      AppStorage: storeConfigsMeta.id,
+      AppStorage: appStorageMeta.id,
       Logs: logsMeta.id,
       UserData: userDataMeta.id,
       Backups: backupsMeta.id,
@@ -676,10 +692,7 @@ export class GoogleDriveArchiveService {
       subfolders.push({
         rootCategory: item.rootCategory,
         folderName: item.folderName,
-        displayPath:
-          item.rootCategory === 'AppStorage'
-            ? `StoreConfigs/${item.folderName}/`
-            : item.displayPath,
+        displayPath: item.displayPath,
         folderId: meta.id,
         webViewLink: meta.webViewLink,
         created: meta.created,
@@ -693,7 +706,7 @@ export class GoogleDriveArchiveService {
     );
 
     const summary = summarizeProvisionedResults([
-      storeConfigsMeta,
+      appStorageMeta,
       logsMeta,
       userDataMeta,
       backupsMeta,
@@ -708,8 +721,8 @@ export class GoogleDriveArchiveService {
       verifiedRoot,
       folders: roots,
       extraFolders: {
-        StoreConfigs: storeConfigsMeta.id,
-        StoreConfigsLink: storeConfigsMeta.webViewLink,
+        AppStorage: appStorageMeta.id,
+        AppStorageLink: appStorageMeta.webViewLink,
         Notifications: notificationsMeta.id,
         NotificationsLink: notificationsMeta.webViewLink,
         EnvTemplates: envTemplatesMeta.id,
@@ -727,6 +740,7 @@ export class GoogleDriveArchiveService {
       envSnippet: buildMasterDriveEnvSnippet({
         appStorageFolderId: verifiedRoot.id,
         derivedFolders: {
+          AppStorage: appStorageMeta.id,
           Logs: logsMeta.id,
           UserData: userDataMeta.id,
           Backups: backupsMeta.id,
@@ -739,12 +753,12 @@ export class GoogleDriveArchiveService {
 
   /**
    * Creates or finds the 5 root category folders inside the signed-in user's Google Drive:
-   * TSNChatbot_Cloud / (App Storage, Logs, UserData, Backups, Accounts)
+   * AppProgram / (AppStorage, Logs, UserData, Backups, Accounts)
    */
   public async bootstrapUserDriveFolders(accessToken: string): Promise<DriveRootFolderMap> {
-    const parentRootId = await ensureOAuthFolder(accessToken, 'TSNChatbot_Cloud');
+    const parentRootId = await ensureOAuthFolder(accessToken, DRIVE_CONTAINER_NAME);
     const [AppStorage, Logs, UserData, Backups, Accounts] = await Promise.all([
-      ensureOAuthFolder(accessToken, 'App Storage', parentRootId),
+      ensureOAuthFolder(accessToken, 'AppStorage', parentRootId),
       ensureOAuthFolder(accessToken, 'Logs', parentRootId),
       ensureOAuthFolder(accessToken, 'UserData', parentRootId),
       ensureOAuthFolder(accessToken, 'Backups', parentRootId),
@@ -755,8 +769,8 @@ export class GoogleDriveArchiveService {
 
   /**
    * Automatically provisions the complete Google Drive folder + subfolder tree for the signed-in user:
-   * - Respects any user-supplied existing root folder IDs; creates missing roots inside TSNChatbot_Cloud
-   * - Creates every per-store bot subfolder (bot1, bot2, ..., botN) inside App Storage, Logs, UserData, Backups
+   * - Respects any user-supplied existing root folder IDs; creates missing roots inside AppProgram
+   * - Creates every per-store bot subfolder (bot1, bot2, ..., botN) inside AppStorage, Logs, UserData, Backups
    * - Creates Accounts/owner and Accounts/users subfolders
    */
   public async bootstrapFullDriveHierarchy(
@@ -896,6 +910,236 @@ export class GoogleDriveArchiveService {
   }
 
   /**
+   * Moves an existing Google Drive folder (e.g. legacy tsnchatbot folder 1_aA3HWwC2QVJhBtoFkdMNIxCSUl7y4uB)
+   * into a target parent folder (e.g. AppProgram 1d4R-buIdLFUH4If0kVbBBBSfV48K2WpT) via Drive API v3
+   * addParents / removeParents, preserving all nested files and subfolders.
+   */
+  public async moveFolderIntoParent(params: {
+    sourceFolderId: string;
+    destinationParentId: string;
+    newFolderName?: string;
+    oauthAccessToken?: string;
+  }): Promise<MoveDriveFolderResult> {
+    const validation = validateDriveFolderMoveInput({
+      sourceFolderId: params.sourceFolderId,
+      destinationParentId: params.destinationParentId,
+      newFolderName: params.newFolderName,
+    });
+    if (!validation.valid) {
+      throw new Error(validation.error || 'Invalid Google Drive folder move request.');
+    }
+
+    const { sourceFolderId, destinationParentId, newFolderName, autoNormalizedDestination } =
+      validation;
+
+    if (!isValidDriveItemId(sourceFolderId) || !isValidDriveItemId(destinationParentId)) {
+      throw new Error('Source or destination Google Drive folder ID format is invalid.');
+    }
+
+    // Path A: Signed-in User OAuth Bearer Token
+    if (params.oauthAccessToken) {
+      const token = params.oauthAccessToken;
+      const [sourceRes, verifiedDest] = await Promise.all([
+        fetch(
+          `${DRIVE_API_BASE}/files/${encodeURIComponent(sourceFolderId)}?fields=id,name,mimeType,parents,trashed,webViewLink&supportsAllDrives=true`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        ),
+        verifyOAuthFolderById(token, destinationParentId),
+      ]);
+
+      if (!sourceRes.ok) {
+        const errText = await sourceRes.text();
+        if (sourceRes.status === 404) {
+          throw new Error(
+            `Source Google Drive folder "${sourceFolderId}" was not found or your Google account does not have access to it.`
+          );
+        }
+        throw new Error(`Failed to inspect source Drive folder (${sourceRes.status}): ${errText}`);
+      }
+
+      const sourceMeta = (await sourceRes.json()) as {
+        id?: string;
+        name?: string;
+        mimeType?: string;
+        parents?: string[];
+        trashed?: boolean;
+        webViewLink?: string;
+      };
+
+      if (sourceMeta.trashed) {
+        throw new Error(`Source folder "${sourceMeta.name ?? sourceFolderId}" is in Trash.`);
+      }
+      if (sourceMeta.mimeType !== 'application/vnd.google-apps.folder') {
+        throw new Error(
+          `Source ID "${sourceFolderId}" is not a Google Drive folder (${sourceMeta.mimeType ?? 'unknown'}).`
+        );
+      }
+
+      const previousParents = Array.isArray(sourceMeta.parents) ? sourceMeta.parents : [];
+      const parentsToRemove = previousParents.filter((p) => p !== verifiedDest.id);
+      const alreadyInside =
+        previousParents.includes(verifiedDest.id) &&
+        parentsToRemove.length === 0 &&
+        (!newFolderName || newFolderName === sourceMeta.name);
+
+      if (alreadyInside) {
+        return {
+          movedFolder: {
+            id: sourceMeta.id || sourceFolderId,
+            name: sourceMeta.name || sourceFolderId,
+            webViewLink: sourceMeta.webViewLink || buildDriveFolderUrl(sourceFolderId),
+            previousParents,
+            parents: previousParents,
+          },
+          destinationFolder: verifiedDest,
+          alreadyInDestination: true,
+          autoNormalizedDestination: Boolean(autoNormalizedDestination),
+          movedAt: new Date().toISOString(),
+        };
+      }
+
+      const query = new URLSearchParams({
+        fields: 'id,name,parents,webViewLink',
+        supportsAllDrives: 'true',
+      });
+      if (!previousParents.includes(verifiedDest.id)) {
+        query.set('addParents', verifiedDest.id);
+      }
+      if (parentsToRemove.length > 0) {
+        query.set('removeParents', parentsToRemove.join(','));
+      }
+
+      const patchRes = await fetch(
+        `${DRIVE_API_BASE}/files/${encodeURIComponent(sourceFolderId)}?${query.toString()}`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(newFolderName ? { name: newFolderName } : {}),
+        }
+      );
+
+      if (!patchRes.ok) {
+        const errText = await patchRes.text();
+        throw new Error(`Google Drive folder move failed (${patchRes.status}): ${errText}`);
+      }
+
+      const updated = (await patchRes.json()) as {
+        id?: string;
+        name?: string;
+        parents?: string[];
+        webViewLink?: string;
+      };
+
+      return {
+        movedFolder: {
+          id: updated.id || sourceFolderId,
+          name: updated.name || newFolderName || sourceMeta.name || sourceFolderId,
+          webViewLink: updated.webViewLink || buildDriveFolderUrl(sourceFolderId),
+          previousParents,
+          parents: Array.isArray(updated.parents) ? updated.parents : [verifiedDest.id],
+        },
+        destinationFolder: verifiedDest,
+        alreadyInDestination: false,
+        autoNormalizedDestination: Boolean(autoNormalizedDestination),
+        movedAt: new Date().toISOString(),
+      };
+    }
+
+    // Path B: Server-side Service Account
+    const drive = this.initClient();
+    if (!drive) {
+      throw new Error(
+        'Sign in with Google first (or configure GOOGLE_SERVICE_ACCOUNT_JSON on the server) to move folders inside your Google Drive.'
+      );
+    }
+
+    const [sourceRes, destRes] = await Promise.all([
+      drive.files.get({
+        fileId: sourceFolderId,
+        fields: 'id, name, mimeType, parents, trashed, webViewLink',
+        supportsAllDrives: true,
+      }),
+      drive.files.get({
+        fileId: destinationParentId,
+        fields: 'id, name, mimeType, trashed, webViewLink',
+        supportsAllDrives: true,
+      }),
+    ]);
+
+    const sourceMeta = sourceRes.data;
+    const destMeta = destRes.data;
+    if (sourceMeta.trashed) {
+      throw new Error(`Source folder "${sourceMeta.name ?? sourceFolderId}" is in Trash.`);
+    }
+    if (sourceMeta.mimeType !== 'application/vnd.google-apps.folder') {
+      throw new Error(`Source ID "${sourceFolderId}" is not a Google Drive folder.`);
+    }
+    if (destMeta.trashed) {
+      throw new Error(`Destination folder "${destMeta.name ?? destinationParentId}" is in Trash.`);
+    }
+    if (destMeta.mimeType !== 'application/vnd.google-apps.folder') {
+      throw new Error(`Destination ID "${destinationParentId}" is not a Google Drive folder.`);
+    }
+
+    const verifiedDest: VerifiedDriveRootMeta = {
+      id: destMeta.id || destinationParentId,
+      name: destMeta.name || DRIVE_CONTAINER_NAME,
+      webViewLink: destMeta.webViewLink || buildDriveFolderUrl(destinationParentId),
+      verifiedAt: new Date().toISOString(),
+    };
+
+    const previousParents = Array.isArray(sourceMeta.parents) ? sourceMeta.parents : [];
+    const parentsToRemove = previousParents.filter((p) => p !== verifiedDest.id);
+    const alreadyInside =
+      previousParents.includes(verifiedDest.id) &&
+      parentsToRemove.length === 0 &&
+      (!newFolderName || newFolderName === sourceMeta.name);
+
+    if (alreadyInside) {
+      return {
+        movedFolder: {
+          id: sourceMeta.id || sourceFolderId,
+          name: sourceMeta.name || sourceFolderId,
+          webViewLink: sourceMeta.webViewLink || buildDriveFolderUrl(sourceFolderId),
+          previousParents,
+          parents: previousParents,
+        },
+        destinationFolder: verifiedDest,
+        alreadyInDestination: true,
+        autoNormalizedDestination: Boolean(autoNormalizedDestination),
+        movedAt: new Date().toISOString(),
+      };
+    }
+
+    const updateRes = await drive.files.update({
+      fileId: sourceFolderId,
+      addParents: previousParents.includes(verifiedDest.id) ? undefined : verifiedDest.id,
+      removeParents: parentsToRemove.length > 0 ? parentsToRemove.join(',') : undefined,
+      requestBody: newFolderName ? { name: newFolderName } : undefined,
+      fields: 'id, name, parents, webViewLink',
+      supportsAllDrives: true,
+    });
+
+    const updated = updateRes.data;
+    return {
+      movedFolder: {
+        id: updated.id || sourceFolderId,
+        name: updated.name || newFolderName || sourceMeta.name || sourceFolderId,
+        webViewLink: updated.webViewLink || buildDriveFolderUrl(sourceFolderId),
+        previousParents,
+        parents: Array.isArray(updated.parents) ? updated.parents : [verifiedDest.id],
+      },
+      destinationFolder: verifiedDest,
+      alreadyInDestination: false,
+      autoNormalizedDestination: Boolean(autoNormalizedDestination),
+      movedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
    * Deletes a specific Drive file when explicitly confirmed by the signed-in user.
    */
   public async deleteDriveFileWithOAuth(accessToken: string, fileId: string): Promise<void> {
@@ -1024,16 +1268,13 @@ export class GoogleDriveArchiveService {
         safeCategory === 'AppStorage'
           ? ''
           : sanitizeFolderId(options.userRootFolderIds?.[safeCategory]);
-      const suppliedMasterAppStorageId = sanitizeFolderId(
-        options.userRootFolderIds?.AppStorage
-      );
+      const suppliedMasterAppStorageId =
+        sanitizeFolderId(options.userRootFolderIds?.AppStorage) ||
+        getPrivateRootFolderIds().AppStorage;
       let categoryParentId = suppliedRootId;
 
       if (!categoryParentId && suppliedMasterAppStorageId) {
-        const folderName =
-          safeCategory === 'AppStorage'
-            ? 'StoreConfigs'
-            : DRIVE_ROOT_DISPLAY_NAMES[safeCategory];
+        const folderName = DRIVE_ROOT_DISPLAY_NAMES[safeCategory];
         categoryParentId = await ensureOAuthFolder(
           options.oauthAccessToken,
           folderName,
@@ -1044,9 +1285,9 @@ export class GoogleDriveArchiveService {
       if (!categoryParentId) {
         const containerId = await ensureOAuthFolder(
           options.oauthAccessToken,
-          'TSNChatbot_Cloud'
+          DRIVE_CONTAINER_NAME
         );
-        const categoryDisplay = safeCategory === 'AppStorage' ? 'App Storage' : safeCategory;
+        const categoryDisplay = DRIVE_ROOT_DISPLAY_NAMES[safeCategory];
         categoryParentId = await ensureOAuthFolder(
           options.oauthAccessToken,
           categoryDisplay,

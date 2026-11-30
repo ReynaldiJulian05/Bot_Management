@@ -2,66 +2,37 @@
   "entities": {
     "UserAccount": {
       "title": "User Account",
-      "description": "Registered account with strict RBAC separation between the sole Owner/Admin (reynaldijulian05@gmail.com) and standard Store Manager users.",
+      "description": "Registered account with strict RBAC separation between Platform Owner (reynaldijulian05@gmail.com), Business Owners, and bound Workers.",
       "type": "object",
       "properties": {
-        "uid": {
+        "uid": { "type": "string", "description": "Firebase Auth UID matching the document ID" },
+        "email": { "type": "string", "format": "email", "description": "Normalized email address" },
+        "displayName": { "type": "string", "description": "Display name" },
+        "role": { "type": "string", "enum": ["owner", "user"], "description": "System role" },
+        "accountCategory": {
           "type": "string",
-          "description": "Firebase Auth UID matching the document ID"
+          "enum": ["platform_owner", "business_owner", "worker"],
+          "description": "Tenant tier separation"
         },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "description": "Normalized email address of the account"
-        },
-        "displayName": {
-          "type": "string",
-          "description": "Display name of the operator or store staff member"
-        },
-        "role": {
-          "type": "string",
-          "enum": ["owner", "user"],
-          "description": "Access role; strictly 'owner' ONLY for verified reynaldijulian05@gmail.com, 'user' for all public registrations"
-        },
-        "status": {
-          "type": "string",
-          "enum": ["active", "suspended"],
-          "description": "Operational account status controlled by the Owner/Admin"
-        },
-        "assignedStoreIds": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "List of store bot IDs the user is authorized to manage stock and social channels for"
-        },
-        "whatsapp": {
-          "type": "string",
-          "description": "Optional mobile / WhatsApp contact number for store staff coordination"
-        },
-        "contactEmail": {
-          "type": "string",
-          "format": "email",
-          "description": "Optional secondary or notification contact email address"
-        },
-        "businessNote": {
-          "type": "string",
-          "description": "Optional store role or department note"
-        },
-        "driveAccountFileId": {
-          "type": "string",
-          "description": "Optional Google Drive file ID inside TSNChatbot_Cloud/Accounts/"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "ISO 8601 creation timestamp"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "ISO 8601 last update timestamp"
-        }
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "assignedStoreIds": { "type": "array", "items": { "type": "string" } },
+        "whatsapp": { "type": "string" },
+        "contactEmail": { "type": "string", "format": "email" },
+        "businessNote": { "type": "string" },
+        "dateOfBirth": { "type": "string" },
+        "nationality": { "type": "string" },
+        "businessType": { "type": "string" },
+        "businessDescription": { "type": "string" },
+        "hasPhysicalStore": { "type": "boolean" },
+        "storeLocation": { "type": "string" },
+        "onlineStoreUrl": { "type": "string" },
+        "businessRegistrationId": { "type": "string" },
+        "targetStoreId": { "type": "string" },
+        "jobRole": { "type": "string" },
+        "employerOwnerUid": { "type": "string" },
+        "driveAccountFileId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "uid",
@@ -75,54 +46,89 @@
       ]
     },
     "StoreSnapshot": {
-      "title": "Store Inventory and Social Channel Snapshot",
-      "description": "Synchronized store POS catalog, stock levels, and social media channels editable by Owner/Admin and assigned active Store Users.",
+      "title": "Store Inventory and Merchant Certification Snapshot",
+      "description": "Tenant-isolated store POS catalog, social channels, and certified merchant payment metadata.",
       "type": "object",
       "properties": {
-        "storeId": {
-          "type": "string",
-          "description": "Store bot identifier matching the document ID (e.g. bot1)"
-        },
-        "storeName": {
-          "type": "string",
-          "description": "Display name of the store"
-        },
-        "updatedByEmail": {
-          "type": "string",
-          "format": "email",
-          "description": "Email of the operator who last updated the store catalog"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "ISO 8601 timestamp of the last store update"
-        },
-        "catalogJson": {
-          "type": "string",
-          "description": "Serialized store inventory, pricing, payment methods, and social media links"
-        }
+        "storeId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "storeName": { "type": "string" },
+        "updatedByEmail": { "type": "string", "format": "email" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "catalogJson": { "type": "string" }
+      },
+      "required": ["storeId", "storeName", "updatedByEmail", "updatedAt", "catalogJson"]
+    },
+    "WorkerBinding": {
+      "title": "Per-Store Worker Binding Record",
+      "description": "Strict max 3 worker slots bound per store with special invite code and optional post-login auto-login.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "storeId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "workerEmail": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "jobRole": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending_registration", "active", "revoked"] },
+        "autoLoginEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
+        "id",
         "storeId",
-        "storeName",
-        "updatedByEmail",
-        "updatedAt",
-        "catalogJson"
+        "ownerUid",
+        "workerEmail",
+        "inviteCode",
+        "jobRole",
+        "status",
+        "autoLoginEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreCreationRequest": {
+      "title": "Business Owner Store Request",
+      "description": "OTP and CAPTCHA verified store request pending Platform Owner mail URL verification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "requesterUid": { "type": "string" },
+        "requesterEmail": { "type": "string", "format": "email" },
+        "proposedStoreName": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["pending_owner_approval", "approved", "rejected"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "requesterUid",
+        "requesterEmail",
+        "proposedStoreName",
+        "status",
+        "createdAt"
       ]
     }
   },
   "firestore": {
     "/users/{userId}": {
-      "schema": {
-        "$ref": "#/entities/UserAccount"
-      },
-      "description": "Account profiles with strict PII isolation: standard users can only read/create their own 'user' document and update non-privileged profile fields; only verified owner reynaldijulian05@gmail.com can list all accounts, manage store assignments, suspend accounts, or remove users."
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Account profiles with strict tenant & PII isolation."
     },
     "/stores/{storeId}": {
-      "schema": {
-        "$ref": "#/entities/StoreSnapshot"
-      },
-      "description": "Store inventory and social channel records; Owner/Admin has full CRUD, while active assigned Store Users can read and update catalog/stock/social metadata."
+      "schema": { "$ref": "#/entities/StoreSnapshot" },
+      "description": "Isolated tenant store inventory; Business Owners only see their own ownerUid stores, Workers only see explicitly bound stores."
+    },
+    "/workerBindings/{bindingId}": {
+      "schema": { "$ref": "#/entities/WorkerBinding" },
+      "description": "Max 3 worker bindings per store managed by the owning Business Owner or Platform Owner."
+    },
+    "/storeRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/StoreCreationRequest" },
+      "description": "OTP/CAPTCHA verified store requests approved exclusively by Platform Owner."
     }
   }
 }

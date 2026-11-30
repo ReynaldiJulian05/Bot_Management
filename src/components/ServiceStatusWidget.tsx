@@ -148,6 +148,15 @@ export function ServiceStatusWidget({
     return () => window.clearInterval(intervalId);
   }, [autoRefresh, runPing]);
 
+  // Triggered when user invokes "Check Bot Health" from Main Station Quick Actions
+  useEffect(() => {
+    const handleRefreshEvent = () => {
+      void runPing(storesRef.current);
+    };
+    window.addEventListener('tsn:refresh-bot-health', handleRefreshEvent);
+    return () => window.removeEventListener('tsn:refresh-bot-health', handleRefreshEvent);
+  }, [runPing]);
+
   const summary = useMemo(() => summarizeServiceStatus(results), [results]);
 
   return (
@@ -221,7 +230,11 @@ export function ServiceStatusWidget({
         <div className="px-6 py-3.5 bg-white">
           <p className="text-xs text-slate-500">Last Verified</p>
           <p className="mt-1 text-base font-semibold text-slate-900 font-mono tabular-nums">
-            {lastCheckedAt ? `${lastCheckedAt.slice(11, 19)} UTC` : 'Checking...'}
+            {stores.length === 0
+              ? 'No bots yet'
+              : lastCheckedAt
+                ? `${lastCheckedAt.slice(11, 19)} UTC`
+                : 'Checking...'}
           </p>
         </div>
       </div>
@@ -236,7 +249,11 @@ export function ServiceStatusWidget({
       )}
 
       {/* Per-Bot Live Connectivity List */}
-      {results.length === 0 && isPingingAll ? (
+      {stores.length === 0 ? (
+        <div className="px-6 py-5 text-xs text-slate-500">
+          No active store bots in this workspace yet. Ping probes run automatically once a store bot is approved.
+        </div>
+      ) : results.length === 0 && isPingingAll ? (
         <div className="px-6 py-6 flex items-center gap-2.5 text-xs text-slate-600">
           <Loader2 className="w-4 h-4 animate-spin text-indigo-600 shrink-0" aria-hidden="true" />
           <span>Pinging Discord API v10 for {stores.length} store bots...</span>

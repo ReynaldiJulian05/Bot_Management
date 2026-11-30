@@ -13,19 +13,14 @@ import type {
   StoreBot,
 } from '../src/types';
 import {
-  INITIAL_DRIVE_ARCHIVE,
-  INITIAL_ORDERS,
-  INITIAL_STORES,
-} from '../src/data/seedStores';
-import {
   DEFAULT_DAILY_BACKUP_SCHEDULE,
   buildDailyBotBackupArchiveRecord,
   computeNextDailyBackupRunIso,
+  getUtcDateKey,
   sanitizeDailyBackupSchedule,
   sanitizeUserAccountForBackup,
   shouldTriggerScheduledDailyBackup,
 } from '../src/utils/dailyBackupLogic';
-import { getUtcDateKey } from '../src/utils/geminiUsageLogic';
 import { flattenStoreProducts } from '../src/utils/posLogic';
 import { isValidStoreId } from '../src/utils/rateLimitLogic';
 import { accountAuthService } from './accountAuthService';
@@ -252,17 +247,17 @@ class DailyDriveBackupScheduler {
     const sourceStores =
       Array.isArray(options.storesSnapshot) && options.storesSnapshot.length > 0
         ? options.storesSnapshot.filter((s) => isValidStoreId(s.id)).slice(0, 50)
-        : INITIAL_STORES;
+        : [];
 
-    const sourceOrders =
+    const sourceOrders: OrderRecord[] =
       Array.isArray(options.ordersSnapshot) && options.ordersSnapshot.length > 0
         ? options.ordersSnapshot
-        : INITIAL_ORDERS;
+        : [];
 
-    const sourceArchiveFiles =
+    const sourceArchiveFiles: DriveArchiveFile[] =
       Array.isArray(options.archiveFilesSnapshot) && options.archiveFilesSnapshot.length > 0
         ? options.archiveFilesSnapshot
-        : INITIAL_DRIVE_ARCHIVE;
+        : [];
 
     const allAccounts = await accountAuthService.listAllAccounts().catch(() => []);
     const sanitizedAccounts = allAccounts.map(sanitizeUserAccountForBackup);

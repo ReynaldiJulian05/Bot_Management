@@ -1,15 +1,12 @@
 import { useState, type FormEvent } from 'react';
 import {
-  Brain,
   Check,
   Code2,
   Copy,
   KeyRound,
   Layers,
   Link2,
-  Loader2,
   ShieldCheck,
-  Terminal,
 } from 'lucide-react';
 import type { StoreBot } from '../types';
 import {
@@ -70,7 +67,7 @@ export class MultiTenantBotManager {
       if (message.author.bot) return;
       // Dynamically fetch this specific store's catalog, payment order, and hours
       const storeConfig = await loadStoreConfig(tenant.storeId);
-      // Forward to Gemini AI + Drive archive service (Logs/<storeId>/)
+      // Forward to store catalog handler + Drive archive service (Logs/<storeId>/)
       await handleStoreMessage(message, storeConfig);
     });
 
@@ -96,12 +93,6 @@ export function ArchitectureGuideView({
   const [tokenStatusMessage, setTokenStatusMessage] = useState('');
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
-
-  // High-thinking Gemini 4 Carbon Architecture Advisor state
-  const [advisorQuestion, setAdvisorQuestion] = useState('');
-  const [advisorAnswer, setAdvisorAnswer] = useState('');
-  const [advisorLoading, setAdvisorLoading] = useState(false);
-  const [advisorError, setAdvisorError] = useState('');
 
   const dc = activeStore.discordConfig;
   const permissionBitfield = calculateDiscordPermissionBitfield(dc.selectedPermissions);
@@ -171,47 +162,6 @@ export function ArchitectureGuideView({
       );
     } finally {
       setSavingToken(false);
-    }
-  };
-
-  const handleAskArchitect = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!advisorQuestion.trim() || advisorLoading) return;
-
-    setAdvisorLoading(true);
-    setAdvisorError('');
-    try {
-      const fleetSummary = stores
-        .map(
-          (s) =>
-            `${s.id} (${s.storeName} - ${s.businessType}): shipping=${s.requiresShipping}, status=${s.status}, intents=${JSON.stringify(
-              s.discordConfig.intents
-            )}`
-        )
-        .join('\n');
-
-      const res = await fetch('/api/advisor', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
-        },
-        body: JSON.stringify({
-          question: advisorQuestion.trim(),
-          storeSummary: fleetSummary,
-          storeId: activeStore.id,
-          storeName: activeStore.storeName,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Gemini 4 Carbon advisor failed.');
-      }
-      setAdvisorAnswer(data.answer);
-    } catch (err) {
-      setAdvisorError(err instanceof Error ? err.message : 'Advisor request failed.');
-    } finally {
-      setAdvisorLoading(false);
     }
   };
 
@@ -565,7 +515,7 @@ export function ArchitectureGuideView({
               </h3>
               <ul className="space-y-2 list-disc list-inside">
                 <li>
-                  <strong className="text-slate-900">Tenant Registry &amp; Config Loader:</strong> Key every store by immutable <span className="font-mono">storeId</span> (<span className="font-mono">bot1</span>, <span className="font-mono">bot2</span>, <span className="font-mono">botN</span>). Each bot instance fetches its own catalog, Play Store payment order, shipping flag, and Gemini system prompt dynamically.
+                  <strong className="text-slate-900">Tenant Registry &amp; Config Loader:</strong> Key every store by immutable <span className="font-mono">storeId</span> (<span className="font-mono">bot1</span>, <span className="font-mono">bot2</span>, <span className="font-mono">botN</span>). Each bot instance fetches its own catalog, Play Store payment order, shipping flag, and store catalog rules dynamically.
                 </li>
                 <li>
                   <strong className="text-slate-900">Encrypted Token Vault:</strong> Encrypt every store&apos;s Discord token with AES-256-GCM using a 32-byte master secret in <span className="font-mono">process.env.TOKEN_ENCRYPTION_KEY</span>. Decrypt strictly in memory during <span className="font-mono">client.login()</span>.
@@ -587,73 +537,6 @@ export function ArchitectureGuideView({
             </pre>
           </div>
         </div>
-      </section>
-
-      {/* SECTION 3: Gemini 4 Carbon (High Thinking) Deep Architecture & Diagnostics Advisor */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-              <Brain className="w-4 h-4 text-indigo-600" aria-hidden="true" />
-              Deep Reasoning Bot Architect (Gemini 4 Carbon · ThinkingLevel.HIGH)
-            </h2>
-            <p className="text-xs text-slate-600 mt-1">
-              Ask complex multi-tenant architecture, Discord Gateway sharding, rate-limit, payment reconciliation, or Google Drive pipeline questions.
-            </p>
-          </div>
-        </div>
-
-        <form onSubmit={handleAskArchitect} className="flex flex-col sm:flex-row gap-2.5">
-          <input
-            type="text"
-            value={advisorQuestion}
-            onChange={(e) => setAdvisorQuestion(e.target.value)}
-            placeholder="e.g., How should I shard 100 client store bots and handle Discord rate limits safely?"
-            aria-label="Ask Gemini 4 Carbon architecture question"
-            className="flex-1 px-3.5 py-2.5 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500"
-          />
-          <button
-            type="submit"
-            disabled={advisorLoading || !advisorQuestion.trim()}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {advisorLoading ? (
-              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <Terminal className="w-4 h-4" aria-hidden="true" />
-            )}
-            Analyze with High Thinking
-          </button>
-        </form>
-
-        <div className="flex flex-wrap gap-2">
-          {[
-            'How do I securely rotate bot tokens for 20 stores without downtime?',
-            'When should a white-label bot use HTTP Interactions vs WebSocket Gateway?',
-            'How do I prevent duplicate Google Drive folders under high chat concurrency?',
-          ].map((preset) => (
-            <button
-              key={preset}
-              type="button"
-              onClick={() => setAdvisorQuestion(preset)}
-              className="px-2.5 py-1 text-xs text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
-            >
-              {preset}
-            </button>
-          ))}
-        </div>
-
-        {advisorError && (
-          <p className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
-            {advisorError}
-          </p>
-        )}
-
-        {advisorAnswer && (
-          <div className="p-5 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
-            {advisorAnswer}
-          </div>
-        )}
       </section>
     </div>
   );

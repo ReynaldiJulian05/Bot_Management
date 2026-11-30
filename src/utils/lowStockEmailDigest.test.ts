@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { INITIAL_STORES } from '../data/seedStores';
+import { INITIAL_STORES } from './testFixtures';
 import { evaluateFleetLowStockAlerts } from './lowStockLogic';
 import {
   buildLowStockDigestEmailContent,

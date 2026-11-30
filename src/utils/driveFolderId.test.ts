@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  APP_PROGRAM_PARENT_FOLDER_ID,
+  DEFAULT_APP_PROGRAM_FOLDER_ID,
   buildMasterDriveEnvSnippet,
   extractGoogleDriveFolderId,
+  validateDriveFolderMoveInput,
 } from './driveFolderId';
 
 describe('driveFolderId', () => {
@@ -45,5 +48,30 @@ describe('driveFolderId', () => {
     assert.ok(snippet.includes('GOOGLE_DRIVE_APP_STORAGE_ID="1MasterFolderId12345"'));
     assert.ok(snippet.includes('# GOOGLE_DRIVE_LOGS_ID="1LogsFolderId12345"'));
     assert.ok(snippet.includes('# GOOGLE_DRIVE_NOTIFICATIONS_ID="1NotifyId12345"'));
+  });
+
+  it('validates folder move input and auto-repairs accidentally concatenated destination+source Drive IDs', () => {
+    assert.equal(APP_PROGRAM_PARENT_FOLDER_ID, '1d4R-buIdLFUH4If0kVbBBBSfV48K2WpT');
+    assert.equal(DEFAULT_APP_PROGRAM_FOLDER_ID, '1_aA3HWwC2QVJhBtoFkdMNIxCSUl7y4uB');
+
+    const pastedConcat = `${APP_PROGRAM_PARENT_FOLDER_ID}${DEFAULT_APP_PROGRAM_FOLDER_ID}`;
+    const res = validateDriveFolderMoveInput({
+      sourceFolderId: DEFAULT_APP_PROGRAM_FOLDER_ID,
+      destinationParentId: pastedConcat,
+      newFolderName: 'TSNChatbot_Archive',
+    });
+
+    assert.equal(res.valid, true);
+    assert.equal(res.sourceFolderId, DEFAULT_APP_PROGRAM_FOLDER_ID);
+    assert.equal(res.destinationParentId, APP_PROGRAM_PARENT_FOLDER_ID);
+    assert.equal(res.autoNormalizedDestination, true);
+    assert.equal(res.newFolderName, 'TSNChatbot_Archive');
+
+    const selfMove = validateDriveFolderMoveInput({
+      sourceFolderId: DEFAULT_APP_PROGRAM_FOLDER_ID,
+      destinationParentId: DEFAULT_APP_PROGRAM_FOLDER_ID,
+    });
+    assert.equal(selfMove.valid, false);
+    assert.match(selfMove.error ?? '', /identical/i);
   });
 });

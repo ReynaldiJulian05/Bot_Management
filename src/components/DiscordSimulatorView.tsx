@@ -1,25 +1,21 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertCircle,
-  Brain,
   Check,
   CheckCircle2,
   CreditCard,
   ExternalLink,
   Film,
   Image as ImageIcon,
-  Loader2,
   MapPin,
   RefreshCw,
   Send,
   ShoppingBag,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import type {
   ChatMessage,
   DriveArchiveFile,
-  GeminiModelChoice,
   OrderLineItem,
   OrderRecord,
   StoreBot,
@@ -32,6 +28,11 @@ import {
   resolveRootCategoryForRecord,
 } from '../utils/driveNaming';
 import {
+  calculateMultiCourierOngkir,
+  formatDistrictLabel,
+  INDONESIAN_DISTRICTS,
+} from '../utils/ongkirLogic';
+import {
   buildTransactionJournalReport,
   buildWhatsAppUrl,
   calculateOrderTotals,
@@ -41,6 +42,7 @@ import {
   parseChatProductSelection,
   sanitizeSafeExternalUrl,
 } from '../utils/posLogic';
+import { buildDeterministicStoreReply } from '../utils/storeBotReplyLogic';
 import { ProductImage } from './ProductImage';
 
 interface DiscordSimulatorViewProps {
@@ -64,20 +66,25 @@ export function DiscordSimulatorView({
 }: DiscordSimulatorViewProps) {
   const [customerName, setCustomerName] = useState('Budi Santoso');
   const [customerId, setCustomerId] = useState('CUST4821');
-  const [selectedModel, setSelectedModel] = useState<GeminiModelChoice>('gemini-4-hydrogen');
-  const [highThinkingEnabled, setHighThinkingEnabled] = useState(false);
 
   const [messagesByStore, setMessagesByStore] = useState<Record<string, ChatMessage[]>>({});
   const [chatInput, setChatInput] = useState('');
   const [isSending, setIsSending] = useState(false);
-  const [isAnalyzingMedia, setIsAnalyzingMedia] = useState(false);
   const [chatError, setChatError] = useState('');
 
   // Order cart + Play Store checkout state
   const [cartItems, setCartItems] = useState<OrderLineItem[]>([]);
+  const [shippingPricingMode, setShippingPricingMode] = useState<'zone' | 'ongkir'>('ongkir');
   const [selectedZoneId, setSelectedZoneId] = useState<string>(
     activeStore.deliveryZones[0]?.id ?? ''
   );
+  const [destDistrictId, setDestDistrictId] = useState<string>('bdg-bandung-wetan');
+  const [packageWeightKg, setPackageWeightKg] = useState<string>('1');
+  const [dimLengthCm, setDimLengthCm] = useState<string>('');
+  const [dimWidthCm, setDimWidthCm] = useState<string>('');
+  const [dimHeightCm, setDimHeightCm] = useState<string>('');
+  const [selectedCourierQuoteId, setSelectedCourierQuoteId] = useState<string>('jne-reg');
+
   const [shippingAddress, setShippingAddress] = useState(
     'Jl. Sudirman Kav. 21, Jakarta Selatan'
   );
@@ -99,7 +106,28 @@ export function DiscordSimulatorView({
     ? selectedZoneId
     : activeStore.deliveryZones[0]?.id ?? '';
 
-  const totals = calculateOrderTotals(cartItems, activeStore, effectiveZoneId);
+  const ongkirEstimate = calculateMultiCourierOngkir({
+    originDistrictId: activeStore.originDistrictId ?? 'jkt-sawah-besar',
+    destinationDistrictId: destDistrictId,
+    weightKg: Math.max(0.1, Number.parseFloat(packageWeightKg) || 1),
+    lengthCm: Number.parseFloat(dimLengthCm) || undefined,
+    widthCm: Number.parseFloat(dimWidthCm) || undefined,
+    heightCm: Number.parseFloat(dimHeightCm) || undefined,
+    sortBy: 'cheapest',
+  });
+  const selectedOngkirQuote =
+    ongkirEstimate.quotes.find((q) => q.id === selectedCourierQuoteId) ??
+    ongkirEstimate.quotes[0];
+
+  const ongkirOverride =
+    shippingPricingMode === 'ongkir' && selectedOngkirQuote
+      ? {
+          fee: selectedOngkirQuote.totalFeeIDR,
+          label: `${selectedOngkirQuote.serviceName} (${ongkirEstimate.origin.kecamatan} → ${ongkirEstimate.destination.kecamatan}, ${selectedOngkirQuote.chargeableWeightKg} kg)`,
+        }
+      : null;
+
+  const totals = calculateOrderTotals(cartItems, activeStore, effectiveZoneId, ongkirOverride);
 
   const currentMessages: ChatMessage[] = messagesByStore[activeStore.id] ?? [
     {
@@ -273,59 +301,31 @@ export function DiscordSimulatorView({
 
     setIsSending(true);
     try {
-      const historyForApi = currentMessages.map((m) => ({
-        role: m.role,
-        content: m.content,
-      }));
-
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
-        },
-        body: JSON.stringify({
-          store: activeStore,
-          history: historyForApi,
-          message:
-            parsedProducts.length > 0
-              ? `${text}\n[System note: Customer selected items ${parsedProducts
-                  .map((p) => `#${p.indexNumber} ${p.name}`)
-                  .join(', ')} into their live checkout cart.]`
-              : text,
-          model: highThinkingEnabled ? 'gemini-4-carbon' : selectedModel,
-          enableHighThinking: highThinkingEnabled,
-        }),
+      const replyText = buildDeterministicStoreReply({
+        store: activeStore,
+        message: text,
+        parsedProducts,
       });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to get response from Gemini.');
-      }
 
       const botMsg: ChatMessage = {
         id: `bot-${Date.now()}`,
         role: 'assistant',
         authorName: activeStore.discordConfig.botHandle,
-        content: data.text,
+        content: replyText,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        modelUsed: data.modelUsed,
-        thinkingUsed: data.thinkingUsed,
         intentTag: intent,
       };
       appendMessage(activeStore.id, botMsg);
 
       await syncRecordToBackend('chat', text, {
-        modelUsed: data.modelUsed,
-        thinkingUsed: data.thinkingUsed,
         parsedProducts: parsedProducts.map((p) => p.name),
         exchange: [
           { role: 'user', author: customerName, content: text },
-          { role: 'assistant', author: activeStore.discordConfig.botHandle, content: data.text },
+          { role: 'assistant', author: activeStore.discordConfig.botHandle, content: replyText },
         ],
       });
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Unable to reach Gemini chat API.';
+      const errMsg = err instanceof Error ? err.message : 'Unable to process bot message.';
       setChatError(errMsg);
     } finally {
       setIsSending(false);
@@ -351,14 +351,12 @@ export function DiscordSimulatorView({
     }
 
     setChatError('');
-    setIsAnalyzingMedia(true);
 
     const reader = new FileReader();
     reader.onload = async () => {
       try {
         const dataUrl = String(reader.result ?? '');
-        const base64Data = dataUrl.split(',')[1];
-        if (!base64Data) throw new Error('Unable to read uploaded file.');
+        if (!dataUrl) throw new Error('Unable to read uploaded file.');
 
         const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         appendMessage(activeStore.id, {
@@ -367,7 +365,7 @@ export function DiscordSimulatorView({
           authorName: customerName,
           content:
             kind === 'video'
-              ? `Uploaded video "${file.name}" for unboxing / inspection analysis.`
+              ? `Uploaded video "${file.name}" for unboxing or support inspection.`
               : `Uploaded photo "${file.name}" for receipt or product verification.`,
           timestamp: nowTime,
           attachment: {
@@ -378,50 +376,28 @@ export function DiscordSimulatorView({
           },
         });
 
-        const res = await fetch('/api/analyze-media', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
-          },
-          body: JSON.stringify({
-            base64Data,
-            mimeType: file.type || (kind === 'video' ? 'video/mp4' : 'image/jpeg'),
-            storeId: activeStore.id,
-            storeName: activeStore.storeName,
-            mediaKind: kind,
-            prompt: '',
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || 'Gemini 4 Neon media analysis failed.');
-        }
+        const acknowledgement = `Received ${kind} "${file.name}" for ${activeStore.storeName}. Attachment metadata has been archived to store logs for admin review.`;
 
         appendMessage(activeStore.id, {
           id: `media-bot-${Date.now()}`,
           role: 'assistant',
           authorName: activeStore.discordConfig.botHandle,
-          content: data.analysis,
+          content: acknowledgement,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          modelUsed: 'gemini-4-neon',
           intentTag: kind === 'video' ? 'complaint' : 'order-detail',
         });
 
         await syncRecordToBackend(
           'chat',
-          kind === 'video' ? 'complaint video analysis' : 'order payment proof photo',
+          kind === 'video' ? 'complaint video attachment' : 'order payment proof photo',
           {
             mediaFileName: file.name,
-            mediaType: file.type,
-            modelUsed: 'gemini-4-neon',
-            analysis: data.analysis,
+            mediaType: file.type || (kind === 'video' ? 'video/mp4' : 'image/jpeg'),
+            acknowledgement,
           }
         );
       } catch (err) {
-        setChatError(err instanceof Error ? err.message : 'Media analysis failed.');
-      } finally {
-        setIsAnalyzingMedia(false);
+        setChatError(err instanceof Error ? err.message : 'Unable to attach media file.');
       }
     };
     reader.readAsDataURL(file);
@@ -458,7 +434,13 @@ export function DiscordSimulatorView({
       requiresShipping: totals.requiresShipping,
       shippingAddress: totals.requiresShipping ? shippingAddress : undefined,
       deliveryZoneLabel: totals.requiresShipping ? totals.selectedZoneLabel : undefined,
-      courierCode: totals.requiresShipping ? 'JNE' : undefined,
+      courierCode: totals.requiresShipping
+        ? shippingPricingMode === 'ongkir' && selectedOngkirQuote
+          ? selectedOngkirQuote.courierCode === 'JNT_CARGO'
+            ? 'JNT'
+            : selectedOngkirQuote.courierCode
+          : 'JNE'
+        : undefined,
       waybillNumber: totals.requiresShipping ? `JNE01288${String(randomCode)}` : undefined,
       paymentMethodLabel: paymentMethod.label,
       status: simulateError ? 'error' : 'paid',
@@ -540,7 +522,7 @@ export function DiscordSimulatorView({
             Live Discord Bot Simulator
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Test multi-turn Gemini conversations, tap or type product numbers, analyze receipt photos or unboxing videos with Gemini 4 Neon, and verify Play Store-style checkout.
+            Test automated catalog replies, tap or type product numbers, attach receipt photos or unboxing videos, and verify Play Store-style checkout without external API keys.
           </p>
         </div>
 
@@ -562,45 +544,6 @@ export function DiscordSimulatorView({
               ))}
             </select>
           </div>
-
-          <div className="flex items-center gap-2">
-            <label htmlFor="sim-model-select" className="text-xs font-medium text-slate-600">
-              Gemini Model:
-            </label>
-            <select
-              id="sim-model-select"
-              value={highThinkingEnabled ? 'gemini-4-carbon' : selectedModel}
-              onChange={(e) => {
-                const val = e.target.value as GeminiModelChoice;
-                setSelectedModel(val);
-                setHighThinkingEnabled(val === 'gemini-4-carbon');
-              }}
-              className="px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-900 font-mono"
-            >
-              <option value="gemini-4-hydrogen">gemini-4-hydrogen (General)</option>
-              <option value="gemini-4-neon">gemini-4-neon (Interactive + Media)</option>
-              <option value="gemini-4-carbon">gemini-4-carbon (High Thinking)</option>
-              <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Fast FAQ)</option>
-            </select>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              const next = !highThinkingEnabled;
-              setHighThinkingEnabled(next);
-              if (next) setSelectedModel('gemini-4-carbon');
-            }}
-            aria-pressed={highThinkingEnabled}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              highThinkingEnabled
-                ? 'bg-indigo-600 text-white border-indigo-600'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            <Brain className="w-3.5 h-3.5" aria-hidden="true" />
-            High Thinking {highThinkingEnabled ? 'On' : 'Off'}
-          </button>
         </div>
       </div>
 
@@ -665,12 +608,6 @@ export function DiscordSimulatorView({
                       <span className="text-[11px] font-mono text-indigo-300">APP</span>
                     )}
                     <span className="text-[11px] text-slate-400">{msg.timestamp}</span>
-                    {msg.modelUsed && (
-                      <span className="text-[11px] font-mono text-slate-400">
-                        · {msg.modelUsed}
-                        {msg.thinkingUsed ? ' (High Thinking)' : ''}
-                      </span>
-                    )}
                   </div>
 
                   <p className="mt-1 text-sm text-slate-100 whitespace-pre-wrap leading-relaxed">
@@ -782,16 +719,6 @@ export function DiscordSimulatorView({
               </div>
             ))}
 
-            {(isSending || isAnalyzingMedia) && (
-              <div className="flex items-center gap-2.5 text-xs text-slate-300 pl-12">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" aria-hidden="true" />
-                <span>
-                  {isAnalyzingMedia
-                    ? 'Gemini 4 Neon is analyzing uploaded media...'
-                    : `${activeStore.discordConfig.botHandle} is thinking...`}
-                </span>
-              </div>
-            )}
             <div ref={threadEndRef} />
           </div>
 
@@ -828,11 +755,11 @@ export function DiscordSimulatorView({
             className="p-3.5 bg-[#2B2D31] border-t border-white/10 flex items-center gap-2"
           >
             <label
-              title="Upload photo to analyze with Gemini 4 Neon"
+              title="Attach receipt or product photo"
               className="p-2 text-slate-300 hover:text-white bg-[#1E1F22] hover:bg-[#3F4147] border border-white/10 rounded-lg cursor-pointer shrink-0"
             >
               <ImageIcon className="w-4 h-4" aria-hidden="true" />
-              <span className="sr-only">Upload image for Gemini 4 Neon analysis</span>
+              <span className="sr-only">Attach receipt or product photo</span>
               <input
                 type="file"
                 accept="image/*"
@@ -842,11 +769,11 @@ export function DiscordSimulatorView({
             </label>
 
             <label
-              title="Upload video to analyze with Gemini 4 Neon"
+              title="Attach unboxing or support video"
               className="p-2 text-slate-300 hover:text-white bg-[#1E1F22] hover:bg-[#3F4147] border border-white/10 rounded-lg cursor-pointer shrink-0"
             >
               <Film className="w-4 h-4" aria-hidden="true" />
-              <span className="sr-only">Upload video for Gemini 4 Neon analysis</span>
+              <span className="sr-only">Attach unboxing or support video</span>
               <input
                 type="file"
                 accept="video/*"
@@ -926,10 +853,41 @@ export function DiscordSimulatorView({
             {/* Optional Shipping Location & Delivery Fee Section */}
             {totals.requiresShipping ? (
               <div className="pt-3 border-t border-slate-200 space-y-3">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                  <MapPin className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
-                  <span>Delivery Location &amp; Range Fee</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                    <MapPin className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+                    <span>Delivery &amp; Ongkir Calculation</span>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Delivery fee pricing mode"
+                    className="inline-flex items-center gap-0.5 p-0.5 bg-slate-100 border border-slate-200 rounded-md"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setShippingPricingMode('ongkir')}
+                      className={`px-2 py-0.5 text-[11px] font-medium rounded cursor-pointer ${
+                        shippingPricingMode === 'ongkir'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Cek Ongkir
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShippingPricingMode('zone')}
+                      className={`px-2 py-0.5 text-[11px] font-medium rounded cursor-pointer ${
+                        shippingPricingMode === 'zone'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Store Zone
+                    </button>
+                  </div>
                 </div>
+
                 <input
                   type="text"
                   value={shippingAddress}
@@ -938,23 +896,128 @@ export function DiscordSimulatorView({
                   aria-label="Shipping destination address"
                   className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500"
                 />
-                <div>
-                  <label htmlFor="sim-zone-select" className="block text-[11px] font-medium text-slate-600 mb-1">
-                    Store Distance Range Tier
-                  </label>
-                  <select
-                    id="sim-zone-select"
-                    value={effectiveZoneId}
-                    onChange={(e) => setSelectedZoneId(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg"
-                  >
-                    {activeStore.deliveryZones.map((zone) => (
-                      <option key={zone.id} value={zone.id}>
-                        {zone.label} ({zone.distanceRange}) — {formatIDR(zone.fee)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+
+                {shippingPricingMode === 'ongkir' ? (
+                  <div className="space-y-2.5 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                    <div className="flex items-center justify-between text-[11px] text-slate-600">
+                      <span>Origin: {ongkirEstimate.origin.kecamatan}, {ongkirEstimate.origin.city}</span>
+                      <span className="font-mono">{ongkirEstimate.distanceKm} km</span>
+                    </div>
+
+                    <div>
+                      <label htmlFor="sim-dest-district" className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Destination Kecamatan
+                      </label>
+                      <select
+                        id="sim-dest-district"
+                        value={destDistrictId}
+                        onChange={(e) => setDestDistrictId(e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg"
+                      >
+                        {INDONESIAN_DISTRICTS.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {formatDistrictLabel(d)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-2">
+                      <div>
+                        <label htmlFor="sim-weight-kg" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                          Weight (kg)
+                        </label>
+                        <input
+                          id="sim-weight-kg"
+                          type="number"
+                          min="0.1"
+                          step="0.1"
+                          value={packageWeightKg}
+                          onChange={(e) => setPackageWeightKg(e.target.value)}
+                          className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded-md"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="sim-dim-l" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                          P (cm)
+                        </label>
+                        <input
+                          id="sim-dim-l"
+                          type="number"
+                          min="0"
+                          placeholder="—"
+                          value={dimLengthCm}
+                          onChange={(e) => setDimLengthCm(e.target.value)}
+                          className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded-md"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="sim-dim-w" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                          L (cm)
+                        </label>
+                        <input
+                          id="sim-dim-w"
+                          type="number"
+                          min="0"
+                          placeholder="—"
+                          value={dimWidthCm}
+                          onChange={(e) => setDimWidthCm(e.target.value)}
+                          className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded-md"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="sim-dim-h" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                          T (cm)
+                        </label>
+                        <input
+                          id="sim-dim-h"
+                          type="number"
+                          min="0"
+                          placeholder="—"
+                          value={dimHeightCm}
+                          onChange={(e) => setDimHeightCm(e.target.value)}
+                          className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded-md"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="sim-ongkir-courier" className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Expedition Tariff (Billed {ongkirEstimate.standardChargeableKg} kg · Vol {ongkirEstimate.volumetricWeightStandardKg} kg)
+                      </label>
+                      <select
+                        id="sim-ongkir-courier"
+                        value={selectedOngkirQuote?.id ?? ''}
+                        onChange={(e) => setSelectedCourierQuoteId(e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg"
+                      >
+                        {ongkirEstimate.quotes.map((q) => (
+                          <option key={q.id} value={q.id}>
+                            {q.serviceName} ({q.estimatedEtaLabel}) — {formatIDR(q.totalFeeIDR)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label htmlFor="sim-zone-select" className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Store Distance Range Tier
+                    </label>
+                    <select
+                      id="sim-zone-select"
+                      value={effectiveZoneId}
+                      onChange={(e) => setSelectedZoneId(e.target.value)}
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg"
+                    >
+                      {activeStore.deliveryZones.map((zone) => (
+                        <option key={zone.id} value={zone.id}>
+                          {zone.label} ({zone.distanceRange}) — {formatIDR(zone.fee)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="pt-3 border-t border-slate-200 text-xs text-slate-600">
@@ -1156,7 +1219,7 @@ export function DiscordSimulatorView({
           {/* Latest Drive File Sync Footer Notice */}
           {lastSyncedFileName && (
             <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs text-slate-600 flex items-start gap-2">
-              <Sparkles className="w-3.5 h-3.5 text-indigo-600 mt-0.5 shrink-0" aria-hidden="true" />
+              <CheckCircle2 className="w-3.5 h-3.5 text-indigo-600 mt-0.5 shrink-0" aria-hidden="true" />
               <div className="min-w-0">
                 <span className="font-medium text-slate-900">Last Drive Archive Record:</span>
                 <p className="font-mono text-[11px] text-slate-600 break-all mt-0.5">

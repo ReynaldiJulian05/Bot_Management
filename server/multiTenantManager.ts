@@ -1,9 +1,18 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { BotHealthStatus, BotPingResult, TrackingResult } from '../src/types';
-import { SAMPLE_TRACKING_RESULTS } from '../src/data/seedStores';
+import type {
+  BotHealthStatus,
+  BotPingResult,
+  DiscordActivitySyncBotEntry,
+  DiscordGuildPresenceSummary,
+  TrackingResult,
+} from '../src/types';
 import { classifyBotPingOutcome } from '../src/utils/serviceStatusLogic';
+import {
+  computeWorkspaceMessageCount,
+  resolveDiscordPresenceStatus,
+} from '../src/utils/discordActivitySyncLogic';
 
 const VAULT_DIR = path.resolve(process.cwd(), 'data', 'vault');
 const MASTER_KEY_FILE = path.join(VAULT_DIR, '.token-master.key');
@@ -307,6 +316,366 @@ export async function pingBotAgainstDiscordApi(params: {
   }
 }
 
+const DISCORD_API_USERS_GUILDS = 'https://discord.com/api/v10/users/@me/guilds?with_counts=true';
+const DISCORD_API_GATEWAY_BOT = 'https://discord.com/api/v10/gateway/bot';
+const DISCORD_SNOWFLAKE_PATTERN = /^\d{15,22}$/;
+const serverTrackedMessageCounts = new Map<string, number>();
+
+export function recordDiscordMessageActivity(storeId: string, delta = 1): void {
+  const cleanId = storeId.trim();
+  if (!cleanId) return;
+  const safeDelta = Math.max(0, Math.min(100, Math.floor(delta)));
+  if (safeDelta === 0) return;
+  const prev = serverTrackedMessageCounts.get(cleanId) ?? 0;
+  serverTrackedMessageCounts.set(cleanId, prev + safeDelta);
+}
+
+export function getServerTrackedMessageCount(storeId: string): number {
+  return serverTrackedMessageCounts.get(storeId.trim()) ?? 0;
+}
+
+interface DiscordGuildApiItem {
+  id?: string;
+  name?: string;
+  approximate_member_count?: number;
+  approximate_presence_count?: number;
+}
+
+interface DiscordChannelApiItem {
+  id?: string;
+  type?: number;
+}
+
+/**
+ * Queries official Discord REST API v10 strictly from the server to pull live
+ * bot connection status, guild/server online presence counts, and sampled channel
+ * message activity for an active store bot.
+ */
+export async function syncBotActivityFromDiscordApi(params: {
+  storeId: string;
+  storeName: string;
+  botHandle: string;
+  applicationId: string;
+  status: BotHealthStatus;
+  tokenConfigured: boolean;
+  activeChatsToday: number;
+  archivedChatCount: number;
+  deliveredWebhookCount: number;
+}): Promise<DiscordActivitySyncBotEntry> {
+  const syncedAt = new Date().toISOString();
+  const startedAt = Date.now();
+  const decryptedToken = decryptStoredBotToken(params.storeId);
+  const hasLiveBotToken = Boolean(decryptedToken);
+  const workspaceMessageCount = computeWorkspaceMessageCount({
+    activeChatsToday: params.activeChatsToday,
+    archivedChatCount: params.archivedChatCount,
+    deliveredWebhookCount: params.deliveredWebhookCount,
+    serverTrackedMessages: getServerTrackedMessageCount(params.storeId),
+  });
+
+  const baseHeaders: Record<string, string> = {
+    'User-Agent': 'TSNChatbotControlStation (https://tsnchatbot.local, 1.0)',
+  };
+
+  if (!hasLiveBotToken || !decryptedToken) {
+    try {
+      const gwRes = await fetch(DISCORD_API_GATEWAY, {
+        method: 'GET',
+        headers: baseHeaders,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(5000),
+      });
+      const latencyMs = Math.max(1, Date.now() - startedAt);
+      const gwBody = (gwRes.ok ? await gwRes.json().catch(() => ({})) : {}) as {
+        url?: string;
+      };
+      const classified = classifyBotPingOutcome({
+        hasVaultToken: false,
+        storeStatus: params.status,
+        tokenConfiguredFlag: params.tokenConfigured,
+        httpStatus: gwRes.status,
+        gatewayUrl: typeof gwBody.url === 'string' ? gwBody.url : undefined,
+      });
+
+      return {
+        storeId: params.storeId,
+        storeName: params.storeName,
+        botHandle: params.botHandle,
+        applicationId: params.applicationId,
+        connectionStatus: classified.connectivity,
+        presenceStatus: resolveDiscordPresenceStatus({
+          connectionStatus: classified.connectivity,
+          storeStatus: params.status,
+        }),
+        discordApiReachable: classified.discordApiReachable,
+        hasLiveBotToken: false,
+        httpStatus: gwRes.status,
+        latencyMs,
+        gatewayUrl: typeof gwBody.url === 'string' ? gwBody.url : undefined,
+        guildCount: 0,
+        totalMembersCount: 0,
+        onlinePresenceCount: 0,
+        guilds: [],
+        liveDiscordMessageCount: 0,
+        workspaceMessageCount,
+        totalMessageCount: workspaceMessageCount,
+        messageSource: 'workspace_telemetry',
+        syncedAt,
+        note: classified.message,
+      };
+    } catch (err) {
+      const latencyMs = Math.max(1, Date.now() - startedAt);
+      const errMsg =
+        err instanceof Error
+          ? err.name === 'TimeoutError'
+            ? 'Discord API v10 gateway timed out after 5s.'
+            : err.message.slice(0, 140)
+          : 'Discord API v10 unreachable.';
+      return {
+        storeId: params.storeId,
+        storeName: params.storeName,
+        botHandle: params.botHandle,
+        applicationId: params.applicationId,
+        connectionStatus: 'unreachable',
+        presenceStatus: 'offline',
+        discordApiReachable: false,
+        hasLiveBotToken: false,
+        httpStatus: 0,
+        latencyMs,
+        guildCount: 0,
+        totalMembersCount: 0,
+        onlinePresenceCount: 0,
+        guilds: [],
+        liveDiscordMessageCount: 0,
+        workspaceMessageCount,
+        totalMessageCount: workspaceMessageCount,
+        messageSource: 'workspace_telemetry',
+        syncedAt,
+        note: errMsg,
+      };
+    }
+  }
+
+  const botHeaders = {
+    ...baseHeaders,
+    Authorization: `Bot ${decryptedToken}`,
+  };
+
+  try {
+    const [meRes, guildsRes, gwBotRes] = await Promise.all([
+      fetch(DISCORD_API_USERS_ME, {
+        method: 'GET',
+        headers: botHeaders,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(5500),
+      }),
+      fetch(DISCORD_API_USERS_GUILDS, {
+        method: 'GET',
+        headers: botHeaders,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(5500),
+      }),
+      fetch(DISCORD_API_GATEWAY_BOT, {
+        method: 'GET',
+        headers: botHeaders,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(5500),
+      }),
+    ]);
+
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    let verifiedBotTag: string | undefined;
+    if (meRes.ok) {
+      const meBody = (await meRes.json().catch(() => ({}))) as {
+        username?: string;
+        discriminator?: string;
+      };
+      if (typeof meBody.username === 'string') {
+        verifiedBotTag =
+          meBody.discriminator && meBody.discriminator !== '0'
+            ? `${meBody.username}#${meBody.discriminator}`
+            : meBody.username;
+      }
+    }
+
+    let gatewayUrl: string | undefined;
+    let shardsRecommended: number | undefined;
+    if (gwBotRes.ok) {
+      const gwBotBody = (await gwBotRes.json().catch(() => ({}))) as {
+        url?: string;
+        shards?: number;
+      };
+      if (typeof gwBotBody.url === 'string') gatewayUrl = gwBotBody.url;
+      if (typeof gwBotBody.shards === 'number') shardsRecommended = gwBotBody.shards;
+    }
+
+    const rawGuilds = guildsRes.ok
+      ? ((await guildsRes.json().catch(() => [])) as DiscordGuildApiItem[])
+      : [];
+    const safeGuilds = Array.isArray(rawGuilds) ? rawGuilds : [];
+
+    // Sample up to top 2 connected guilds for recent text channel message counts
+    const guilds: DiscordGuildPresenceSummary[] = [];
+    let liveDiscordMessageCount = 0;
+    let totalMembersCount = 0;
+    let onlinePresenceCount = 0;
+
+    for (let i = 0; i < safeGuilds.length; i += 1) {
+      const g = safeGuilds[i];
+      const guildId = typeof g.id === 'string' && DISCORD_SNOWFLAKE_PATTERN.test(g.id) ? g.id : '';
+      if (!guildId) continue;
+      const memberCount =
+        typeof g.approximate_member_count === 'number' && g.approximate_member_count >= 0
+          ? g.approximate_member_count
+          : 0;
+      const onlineCount =
+        typeof g.approximate_presence_count === 'number' && g.approximate_presence_count >= 0
+          ? g.approximate_presence_count
+          : 0;
+
+      totalMembersCount += memberCount;
+      onlinePresenceCount += onlineCount;
+
+      let recentMessagesSampled = 0;
+      if (i < 2 && meRes.ok) {
+        try {
+          const chRes = await fetch(`https://discord.com/api/v10/guilds/${guildId}/channels`, {
+            method: 'GET',
+            headers: botHeaders,
+            redirect: 'manual',
+            signal: AbortSignal.timeout(3000),
+          });
+          if (chRes.ok) {
+            const channels = (await chRes.json().catch(() => [])) as DiscordChannelApiItem[];
+            const firstTextChannel = Array.isArray(channels)
+              ? channels.find(
+                  (c) =>
+                    c &&
+                    c.type === 0 &&
+                    typeof c.id === 'string' &&
+                    DISCORD_SNOWFLAKE_PATTERN.test(c.id)
+                )
+              : undefined;
+            if (firstTextChannel?.id) {
+              const msgRes = await fetch(
+                `https://discord.com/api/v10/channels/${firstTextChannel.id}/messages?limit=50`,
+                {
+                  method: 'GET',
+                  headers: botHeaders,
+                  redirect: 'manual',
+                  signal: AbortSignal.timeout(3000),
+                }
+              );
+              if (msgRes.ok) {
+                const msgs = (await msgRes.json().catch(() => [])) as unknown[];
+                if (Array.isArray(msgs)) {
+                  recentMessagesSampled = msgs.length;
+                }
+              }
+            }
+          }
+        } catch {
+          // Channel message history permission may be omitted; proceed cleanly
+        }
+      }
+
+      liveDiscordMessageCount += recentMessagesSampled;
+      guilds.push({
+        guildId,
+        guildName:
+          typeof g.name === 'string' && g.name.trim()
+            ? g.name.trim().slice(0, 100)
+            : `Server ${guildId.slice(-4)}`,
+        memberCount,
+        onlinePresenceCount: onlineCount,
+        recentMessagesSampled,
+      });
+    }
+
+    const classified = classifyBotPingOutcome({
+      hasVaultToken: true,
+      storeStatus: params.status,
+      tokenConfiguredFlag: params.tokenConfigured,
+      httpStatus: meRes.status,
+      gatewayUrl,
+      verifiedBotTag,
+    });
+
+    const totalMessageCount = liveDiscordMessageCount + workspaceMessageCount;
+    const messageSource =
+      liveDiscordMessageCount > 0 && workspaceMessageCount > 0
+        ? 'hybrid'
+        : liveDiscordMessageCount > 0
+          ? 'discord_api_live'
+          : 'workspace_telemetry';
+
+    return {
+      storeId: params.storeId,
+      storeName: params.storeName,
+      botHandle: params.botHandle,
+      applicationId: params.applicationId,
+      connectionStatus: classified.connectivity,
+      presenceStatus: resolveDiscordPresenceStatus({
+        connectionStatus: classified.connectivity,
+        storeStatus: params.status,
+      }),
+      discordApiReachable: classified.discordApiReachable,
+      hasLiveBotToken: true,
+      httpStatus: meRes.status,
+      latencyMs,
+      verifiedBotTag,
+      gatewayUrl,
+      shardsRecommended,
+      guildCount: guilds.length,
+      totalMembersCount,
+      onlinePresenceCount,
+      guilds,
+      liveDiscordMessageCount,
+      workspaceMessageCount,
+      totalMessageCount,
+      messageSource,
+      syncedAt,
+      note:
+        classified.connectivity === 'authenticated'
+          ? `${verifiedBotTag ?? params.botHandle} synced across ${guilds.length} Discord ${
+              guilds.length === 1 ? 'server' : 'servers'
+            } (${onlinePresenceCount.toLocaleString('en-US')} online).`
+          : classified.message,
+    };
+  } catch (err) {
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    const errMsg =
+      err instanceof Error
+        ? err.name === 'TimeoutError'
+          ? 'Discord API v10 activity sync timed out after 5.5s.'
+          : err.message.slice(0, 140)
+        : 'Discord API v10 unreachable.';
+
+    return {
+      storeId: params.storeId,
+      storeName: params.storeName,
+      botHandle: params.botHandle,
+      applicationId: params.applicationId,
+      connectionStatus: 'unreachable',
+      presenceStatus: 'offline',
+      discordApiReachable: false,
+      hasLiveBotToken: true,
+      httpStatus: 0,
+      latencyMs,
+      guildCount: 0,
+      totalMembersCount: 0,
+      onlinePresenceCount: 0,
+      guilds: [],
+      liveDiscordMessageCount: 0,
+      workspaceMessageCount,
+      totalMessageCount: workspaceMessageCount,
+      messageSource: 'workspace_telemetry',
+      syncedAt,
+      note: errMsg,
+    };
+  }
+}
+
 const COURIER_META: Record<
   TrackingResult['courier'],
   { displayName: string; officialWebUrl: string }
@@ -336,10 +705,6 @@ export function lookupExpeditionTracking(
   const cleanAwb = awbInput.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
   if (cleanAwb.length < 6) {
     throw new Error('Waybill / resi code must be at least 6 alphanumeric characters.');
-  }
-
-  if (SAMPLE_TRACKING_RESULTS[cleanAwb]) {
-    return SAMPLE_TRACKING_RESULTS[cleanAwb];
   }
 
   const normalizedCourier = courierInput.trim().toUpperCase() as TrackingResult['courier'];

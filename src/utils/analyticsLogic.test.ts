@@ -6,7 +6,7 @@ import {
   computeAnalyticsSummary,
   extractCustomerQueryCategories,
 } from './analyticsLogic';
-import { INITIAL_DRIVE_ARCHIVE, INITIAL_ORDERS, INITIAL_STORES } from '../data/seedStores';
+import { INITIAL_DRIVE_ARCHIVE, INITIAL_ORDERS, INITIAL_STORES } from './testFixtures';
 
 test('buildOrderGrowthSeries produces requested day count and reflects live store orders', () => {
   const series7 = buildOrderGrowthSeries(INITIAL_STORES, INITIAL_ORDERS, 'bot1', 7);

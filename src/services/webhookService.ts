@@ -88,6 +88,7 @@ async function executeWebhookDispatch(
       method: 'POST',
       headers: fetchHeaders,
       body: JSON.stringify({
+        storeId: webhook.storeId,
         webhookUrl: webhook.webhookUrl,
         payload,
       }),

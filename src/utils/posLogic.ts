@@ -107,7 +107,8 @@ export function reorderPaymentMethod(
 export function calculateOrderTotals(
   items: OrderLineItem[],
   store: StoreBot,
-  selectedZoneId?: string
+  selectedZoneId?: string,
+  ongkirOverride?: { fee: number; label: string } | null
 ): {
   subtotal: number;
   deliveryFee: number;
@@ -133,6 +134,17 @@ export function calculateOrderTotals(
       total: subtotal,
       requiresShipping: false,
       selectedZoneLabel: 'Digital / No Shipping Required',
+    };
+  }
+
+  if (ongkirOverride) {
+    const deliveryFee = Math.max(0, Math.round(ongkirOverride.fee));
+    return {
+      subtotal,
+      deliveryFee,
+      total: subtotal + deliveryFee,
+      requiresShipping: true,
+      selectedZoneLabel: ongkirOverride.label,
     };
   }
 
@@ -280,3 +292,52 @@ export function buildTransactionJournalReport(
 
   return { summaryText, redirectUrl };
 }
+
+export const DEFAULT_PAYMENT_CATALOG: PaymentMethodConfig[] = [
+  {
+    id: 'qris',
+    label: 'QRIS (All Banks & E-Wallets)',
+    providerType: 'qris',
+    accountHint: 'NMID Verified · Instant Confirmation',
+    subtitle: 'Scan with GoPay, OVO, DANA, ShopeePay, BCA, Mandiri, BRI',
+    enabled: true,
+    order: 0,
+  },
+  {
+    id: 'bca',
+    label: 'BCA Virtual Account (KlikBCA Bisnis)',
+    providerType: 'bank',
+    accountHint: 'Auto-Generated Per Order',
+    subtitle: 'Instant automated VA settlement',
+    enabled: true,
+    order: 1,
+  },
+  {
+    id: 'mandiri',
+    label: 'Bank Mandiri Virtual Account',
+    providerType: 'bank',
+    accountHint: 'Livin’ by Mandiri Compatible',
+    subtitle: 'Bank transfer with automatic reconciliation',
+    enabled: false,
+    order: 2,
+  },
+  {
+    id: 'gopay',
+    label: 'GoPay Instant Checkout',
+    providerType: 'ewallet',
+    accountHint: 'Direct Mobile Deep-Link',
+    subtitle: 'One-tap approval via Gojek app',
+    enabled: false,
+    order: 3,
+  },
+  {
+    id: 'dana',
+    label: 'DANA Digital Wallet',
+    providerType: 'ewallet',
+    accountHint: 'Direct E-Wallet Binding',
+    subtitle: 'Zero admin fee instant wallet payment',
+    enabled: true,
+    order: 4,
+  },
+];
+

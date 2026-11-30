@@ -1,4 +1,5 @@
 import type { DriveRootCategory } from '../types';
+import { DRIVE_CONTAINER_NAME } from './driveFolderId';
 import { sanitizeSegment } from './driveNaming';
 
 export interface PlannedSubfolder {
@@ -39,7 +40,7 @@ export interface ProvisionedDriveHierarchy {
 }
 
 export const DRIVE_ROOT_DISPLAY_NAMES: Record<DriveRootCategory, string> = {
-  AppStorage: 'App Storage',
+  AppStorage: 'AppStorage',
   Logs: 'Logs',
   UserData: 'UserData',
   Backups: 'Backups',
@@ -72,9 +73,9 @@ export function normalizeStoreIdsForDrive(rawStoreIds: string[]): string[] {
 }
 
 /**
- * Builds the deterministic Google Drive folder & subfolder provisioning plan:
- * - 5 root categories (App Storage, Logs, UserData, Backups, Accounts)
- * - Per-store subfolders under App Storage, Logs, UserData, Backups
+ * Builds the deterministic Google Drive folder & subfolder provisioning plan inside AppProgram:
+ * - 5 root categories (AppStorage, Logs, UserData, Backups, Accounts)
+ * - Per-store subfolders under AppStorage, Logs, UserData, Backups
  * - Account role subfolders under Accounts (owner, users)
  */
 export function buildDriveSubfolderPlan(
@@ -110,7 +111,7 @@ export function buildDriveSubfolderPlan(
   }
 
   return {
-    containerName: 'TSNChatbot_Cloud',
+    containerName: DRIVE_CONTAINER_NAME,
     rootCategories,
     storeIds,
     subfolders,

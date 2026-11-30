@@ -6,7 +6,7 @@ import {
   scoreArchiveInteractionSentiment,
   summarizeCustomerCrm,
 } from './customerCrmLogic';
-import { INITIAL_DRIVE_ARCHIVE, INITIAL_ORDERS } from '../data/seedStores';
+import { INITIAL_DRIVE_ARCHIVE, INITIAL_ORDERS } from './testFixtures';
 import type { DriveArchiveFile } from '../types';
 
 test('scoreArchiveInteractionSentiment distinguishes positive orders from payment disputes', () => {

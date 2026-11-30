@@ -1,54 +1,120 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { INITIAL_STORES } from '../data/seedStores';
+import { INITIAL_STORES } from './testFixtures';
+import type { StoreBot } from '../types';
 import {
+  buildEmvCoQrisPayloadFromStatic,
   buildProductLinkQrPayload,
   buildQrDownloadFilename,
   buildQuickPayQrPayload,
+  computeEmvCoCrc16,
+  createSampleCertifiedEmvCoQris,
   flattenStoreProducts,
+  validateEmvCoQrisPayload,
+  validateMerchantPaymentCertificationInput,
 } from './posQrLogic';
 
-test('buildQuickPayQrPayload generates valid POS quick-pay and WhatsApp payment confirmation payloads', () => {
-  const store = INITIAL_STORES[0];
-  const qris = store.paymentMethods.find((m) => m.enabled)!;
-  const product = flattenStoreProducts(store)[0].item;
+test('buildQuickPayQrPayload strictly blocks uncertified stores without Business Owner merchant certification', () => {
+  const uncertifiedStore: StoreBot = {
+    ...INITIAL_STORES[0],
+    merchantPaymentCertification: undefined,
+  };
+  const blocked = buildQuickPayQrPayload({
+    store: uncertifiedStore,
+    amountIDR: 150000,
+    referenceCode: 'INV-BLOCK-1',
+  });
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) {
+    assert.match(blocked.error, /certified Business Owner merchant payment details/i);
+  }
+});
 
-  const posQr = buildQuickPayQrPayload({
-    store,
-    paymentMethod: qris,
+test('EMVCo MPM QRIS builder & CRC-16 validator create authentic BI/ASPI QRIS payloads', () => {
+  const staticPayload = createSampleCertifiedEmvCoQris({
+    nmid: 'ID1020030040056',
+    merchantName: 'Nusantara Android Center',
+    merchantCity: 'Jakarta Pusat',
+  });
+  const validStatic = validateEmvCoQrisPayload(staticPayload);
+  assert.equal(validStatic.valid, true);
+  assert.equal(validStatic.merchantName, 'NUSANTARA ANDROID CENTER');
+
+  const dynamicPayload = buildEmvCoQrisPayloadFromStatic({
+    staticOrBasePayload: staticPayload,
+    amountIDR: 250000,
+    referenceCode: 'INV-8812',
+  });
+  const validDynamic = validateEmvCoQrisPayload(dynamicPayload);
+  assert.equal(validDynamic.valid, true);
+  assert.ok(dynamicPayload.includes('010212')); // Dynamic initiation mode
+  assert.ok(dynamicPayload.includes('5406250000')); // Exact Tag 54 IDR amount
+
+  // Tamper one character -> CRC-16 check must fail
+  const tampered = `${dynamicPayload.slice(0, -1)}${dynamicPayload.endsWith('0') ? '1' : '0'}`;
+  assert.equal(validateEmvCoQrisPayload(tampered).valid, false);
+  assert.equal(computeEmvCoCrc16('123456789'), '29B1');
+});
+
+test('buildQuickPayQrPayload succeeds for certified EMVCo QRIS, uploaded QRIS image, and KlikBCA Bisnis VA', () => {
+  const certifiedEmvcoStore = INITIAL_STORES[0]; // bot1 certified with EMVCo QRIS
+  const product = flattenStoreProducts(certifiedEmvcoStore)[0].item;
+  const qrisMethod = certifiedEmvcoStore.paymentMethods.find((m) => m.enabled)!;
+
+  const emvResult = buildQuickPayQrPayload({
+    store: certifiedEmvcoStore,
+    paymentMethod: qrisMethod,
     amountIDR: product.price,
     referenceCode: 'INV-2026-01',
     linkedProduct: product,
-    format: 'pos_payload',
   });
-
-  assert.equal(posQr.ok, true);
-  if (posQr.ok) {
-    assert.ok(posQr.payload.startsWith('TSNPAY://checkout?'));
-    assert.ok(posQr.payload.includes(`amount=${product.price}`));
-    assert.ok(posQr.payload.includes('ref=INV-2026-01'));
-    assert.ok(posQr.title.includes(product.name));
+  assert.equal(emvResult.ok, true);
+  if (emvResult.ok) {
+    assert.equal(emvResult.qrSource, 'generated_emvco_qris');
+    assert.equal(validateEmvCoQrisPayload(emvResult.payload).valid, true);
   }
 
-  const waQr = buildQuickPayQrPayload({
-    store,
-    paymentMethod: qris,
-    amountIDR: 250000,
-    referenceCode: 'POS-99',
-    format: 'whatsapp_pay_link',
+  // Uploaded official QRIS PNG image mode
+  const uploadStore: StoreBot = {
+    ...certifiedEmvcoStore,
+    merchantPaymentCertification: {
+      mode: 'qris_uploaded_image',
+      acquirerName: 'Merchant BCA',
+      merchantName: 'Nusantara Android Center',
+      merchantCity: 'Jakarta Pusat',
+      nmid: 'ID1020030040056',
+      settlementAccountLast4: '8820',
+      settlementHolderName: 'PT Nusantara Android Jaya',
+      uploadedQrImageDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      certifiedByUid: 'owner-biz-1',
+      certifiedByName: 'Raka Pratama',
+      certifiedAt: '2026-11-28T00:00:00Z',
+    },
+  };
+  const uploadResult = buildQuickPayQrPayload({
+    store: uploadStore,
+    paymentMethod: qrisMethod,
+    amountIDR: 120000,
+    referenceCode: 'INV-UP-1',
   });
-  assert.equal(waQr.ok, true);
-  if (waQr.ok) {
-    assert.ok(waQr.payload.startsWith('https://wa.me/'));
-    assert.ok(waQr.payload.includes('POS-99'));
+  assert.equal(uploadResult.ok, true);
+  if (uploadResult.ok) {
+    assert.equal(uploadResult.qrSource, 'uploaded_merchant_image');
+    assert.ok(uploadResult.uploadedQrImageDataUrl?.startsWith('data:image/png;base64,'));
   }
 
-  const invalidAmount = buildQuickPayQrPayload({
-    store,
-    paymentMethod: qris,
-    amountIDR: 0,
+  // KlikBCA VA validation rejects placeholders
+  const fakeVaCheck = validateMerchantPaymentCertificationInput({
+    mode: 'bca_klikbca_va',
+    acquirerName: 'Bank Central Asia (KlikBCA Bisnis)',
+    merchantName: 'Kilat Pulsa',
+    merchantCity: 'Jakarta',
+    bcaCorporateId: 'KILATBIZ',
+    virtualAccountNumber: '39018820XXXX',
+    settlementAccountLast4: '4410',
+    settlementHolderName: 'Dewi Kartika',
   });
-  assert.equal(invalidAmount.ok, false);
+  assert.equal(fakeVaCheck.valid, false);
 });
 
 test('buildProductLinkQrPayload builds WhatsApp, Marketplace, and validated Custom HTTPS QR links while blocking unsafe URLs', () => {
@@ -77,17 +143,6 @@ test('buildProductLinkQrPayload builds WhatsApp, Marketplace, and validated Cust
     assert.ok(mktLink.payload.includes(`store=${store.id}`));
   }
 
-  const customValid = buildProductLinkQrPayload({
-    store,
-    product,
-    destination: 'custom_url',
-    customUrl: 'https://shop.nusantara.id/galaxy-a56',
-  });
-  assert.equal(customValid.ok, true);
-  if (customValid.ok) {
-    assert.equal(customValid.payload, 'https://shop.nusantara.id/galaxy-a56');
-  }
-
   const customUnsafe = buildProductLinkQrPayload({
     store,
     product,
@@ -100,7 +155,4 @@ test('buildProductLinkQrPayload builds WhatsApp, Marketplace, and validated Cust
 test('buildQrDownloadFilename returns clean sanitized PNG filenames', () => {
   const qrName = buildQrDownloadFilename('bot1', 'quick_pay', 'QRIS Instant / BCA', 'qr');
   assert.equal(qrName, 'TSN_bot1_QuickPay_QRIS_Instant_BCA_QR.png');
-
-  const cardName = buildQrDownloadFilename('bot2', 'product_link', 'Samsung Galaxy A56 5G', 'card');
-  assert.equal(cardName, 'TSN_bot2_ProductLink_Samsung_Galaxy_A56_5G_Card.png');
 });

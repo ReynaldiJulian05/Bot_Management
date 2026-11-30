@@ -6,7 +6,7 @@ import {
   evaluateStoreLowStockAlerts,
   isProductLowStock,
 } from './lowStockLogic';
-import { INITIAL_STORES } from '../data/seedStores';
+import { INITIAL_STORES } from './testFixtures';
 import type { StoreBot } from '../types';
 
 test('evaluateStoreLowStockAlerts detects products below store threshold and classifies severity', () => {

@@ -8,19 +8,21 @@ import {
   FileSpreadsheet,
   FolderPlus,
   ImagePlus,
-  Loader2,
   MapPin,
   Pencil,
   Plus,
-  Sparkles,
+  SlidersHorizontal,
   Trash2,
   Truck,
 } from 'lucide-react';
 import type {
   DeliveryZone,
   MarketplaceChannel,
+  MerchantPaymentCertification,
+  PaymentMethodConfig,
   ProductItem,
   StoreBot,
+  UserAccountProfile,
 } from '../types';
 import {
   validateAndApplyProductInlineUpdate,
@@ -32,6 +34,11 @@ import {
   getStoreLowStockThreshold,
 } from '../utils/lowStockLogic';
 import {
+  formatDistrictLabel,
+  INDONESIAN_DISTRICTS,
+  type OngkirServiceQuote,
+} from '../utils/ongkirLogic';
+import {
   buildWhatsAppUrl,
   formatIDR,
   getActivePaymentMethods,
@@ -40,17 +47,25 @@ import {
   sanitizeSafeExternalUrl,
 } from '../utils/posLogic';
 import { CatalogProductRow } from './CatalogProductRow';
+import { CekOngkirCalculator } from './CekOngkirCalculator';
 import { CsvBulkUploadPanel } from './CsvBulkUploadPanel';
+import { PaymentMethodConfigModal } from './PaymentMethodConfigModal';
 import { PosQrGeneratorPanel } from './PosQrGeneratorPanel';
 import { ProductImage } from './ProductImage';
 import type { PosQrMode } from '../utils/posQrLogic';
+import { canEditStorePaymentCertification } from '../utils/rbacLogic';
 
 interface PosManagerViewProps {
   stores: StoreBot[];
   activeStore: StoreBot;
-  sessionToken: string | null;
+  currentAccount?: UserAccountProfile;
+  sessionToken?: string | null;
   onSelectStore: (storeId: string) => void;
   onUpdateStore: (updated: StoreBot) => void;
+  onMerchantCertificationSaved?: (
+    storeId: string,
+    certification: MerchantPaymentCertification
+  ) => void;
 }
 
 type PosTab = 'catalog' | 'payments' | 'delivery' | 'channels' | 'qrcode';
@@ -58,9 +73,11 @@ type PosTab = 'catalog' | 'payments' | 'delivery' | 'channels' | 'qrcode';
 export function PosManagerView({
   stores,
   activeStore,
+  currentAccount,
   sessionToken,
   onSelectStore,
   onUpdateStore,
+  onMerchantCertificationSaved,
 }: PosManagerViewProps) {
   const [subTab, setSubTab] = useState<PosTab>('catalog');
   const [qrSeed, setQrSeed] = useState<{ mode: PosQrMode; productId: string | null }>({
@@ -80,12 +97,12 @@ export function PosManagerView({
   const [prodImageUrl, setProdImageUrl] = useState(
     '/src/assets/images/product_galaxy_a56_1795789155222.jpg'
   );
-  const [isAnalyzingImage, setIsAnalyzingImage] = useState(false);
   const [imageAnalysisNote, setImageAnalysisNote] = useState('');
   const [catalogFeedback, setCatalogFeedback] = useState('');
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [rapidEditMode, setRapidEditMode] = useState(false);
   const [showCsvModal, setShowCsvModal] = useState(false);
+  const [configPaymentMethodId, setConfigPaymentMethodId] = useState<string | null>(null);
 
   // Delivery zone form
   const [zoneLabel, setZoneLabel] = useState('');
@@ -106,6 +123,12 @@ export function PosManagerView({
 
   const sortedPayments = getSortedPaymentMethods(activeStore.paymentMethods);
   const activePayments = getActivePaymentMethods(activeStore.paymentMethods);
+  const canCertifyMerchant = currentAccount
+    ? canEditStorePaymentCertification(currentAccount, activeStore)
+    : false;
+  const modalTargetPayment: PaymentMethodConfig | undefined = configPaymentMethodId
+    ? sortedPayments.find((m) => m.id === configPaymentMethodId) ?? sortedPayments[0]
+    : undefined;
 
   const handleAddCategory = (e: FormEvent) => {
     e.preventDefault();
@@ -210,48 +233,15 @@ export function PosManagerView({
     });
   };
 
-  const handleUploadProductImage = async (e: ChangeEvent<HTMLInputElement>) => {
+  const handleUploadProductImage = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = async () => {
+    reader.onload = () => {
       const dataUrl = String(reader.result ?? '');
+      if (!dataUrl) return;
       setProdImageUrl(dataUrl);
-      const base64Data = dataUrl.split(',')[1];
-      if (!base64Data) return;
-
-      setIsAnalyzingImage(true);
-      setImageAnalysisNote('');
-      try {
-        const res = await fetch('/api/analyze-media', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
-          },
-          body: JSON.stringify({
-            base64Data,
-            mimeType: file.type || 'image/jpeg',
-            storeId: activeStore.id,
-            storeName: activeStore.storeName,
-            mediaKind: 'image',
-            prompt:
-              'Write a concise 2-sentence retail catalog product description highlighting key visible specs and selling points for this product photo.',
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || 'Image analysis failed');
-        }
-        setProdDesc(data.analysis);
-        setImageAnalysisNote('Product description auto-filled using Gemini 4 Neon.');
-      } catch (err) {
-        setImageAnalysisNote(
-          err instanceof Error ? err.message : 'Uploaded locally (Gemini analysis unavailable).'
-        );
-      } finally {
-        setIsAnalyzingImage(false);
-      }
+      setImageAnalysisNote('Product photo loaded locally for catalog preview.');
     };
     reader.readAsDataURL(file);
   };
@@ -711,7 +701,7 @@ export function PosManagerView({
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Product Image &amp; Gemini 4 Neon Auto-Describe
+                    Product Image
                   </label>
                   <div className="flex items-center gap-3">
                     <ProductImage
@@ -720,12 +710,8 @@ export function PosManagerView({
                       className="w-16 h-12 rounded-md object-cover border border-slate-200 shrink-0"
                     />
                     <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer transition-colors">
-                      {isAnalyzingImage ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
-                      )}
-                      <span>{isAnalyzingImage ? 'Analyzing via Gemini 4 Neon...' : 'Upload & Analyze Photo'}</span>
+                      <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Upload Product Photo</span>
                       <input
                         type="file"
                         accept="image/*"
@@ -735,10 +721,7 @@ export function PosManagerView({
                     </label>
                   </div>
                   {imageAnalysisNote && (
-                    <p className="mt-1.5 text-xs text-slate-600 flex items-center gap-1">
-                      <Sparkles className="w-3 h-3 text-indigo-600 shrink-0" aria-hidden="true" />
-                      <span>{imageAnalysisNote}</span>
-                    </p>
+                    <p className="mt-1.5 text-xs text-slate-600">{imageAnalysisNote}</p>
                   )}
                 </div>
 
@@ -773,13 +756,42 @@ export function PosManagerView({
       {subTab === 'payments' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200">
-              <h2 className="text-base font-semibold text-slate-900">
-                Optional Payment Methods &amp; Manual Priority Order
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Enable only the methods {activeStore.storeName} accepts (e.g., QRIS, BCA, DANA) and move them up or down to set the exact Play Store-style checkout order.
-              </p>
+            <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Optional Payment Methods &amp; Manual Priority Order
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Enable only the methods {activeStore.storeName} accepts (e.g., QRIS, BCA, DANA) and certify banking credentials against KlikBCA Bisnis / ASPI standards.
+                </p>
+                <p className="text-[11px] font-mono mt-1.5 text-slate-600">
+                  Merchant Status:{' '}
+                  {activeStore.merchantPaymentCertification?.certifiedAt ? (
+                    <span className="text-emerald-700 font-semibold">
+                      Certified · {activeStore.merchantPaymentCertification.acquirerName} ·{' '}
+                      {activeStore.merchantPaymentCertification.merchantName} (**
+                      {activeStore.merchantPaymentCertification.settlementAccountLast4})
+                    </span>
+                  ) : (
+                    <span className="text-amber-700 font-semibold">
+                      Not Certified Yet — Configure KlikBCA Bisnis or QRIS Checklist
+                    </span>
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="open-payment-config-modal-btn"
+                onClick={() =>
+                  setConfigPaymentMethodId(
+                    activePayments[0]?.id ?? sortedPayments[0]?.id ?? 'qris'
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                Configure Payment Method &amp; Checklist
+              </button>
             </div>
             <div className="divide-y divide-slate-200">
               {sortedPayments.map((method, idx) => (
@@ -804,6 +816,14 @@ export function PosManagerView({
                     </div>
                   </label>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      data-testid={`configure-payment-${method.id}`}
+                      onClick={() => setConfigPaymentMethodId(method.id)}
+                      className="px-2.5 py-1 text-[11px] font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md whitespace-nowrap cursor-pointer"
+                    >
+                      Configure
+                    </button>
                     <button
                       type="button"
                       disabled={idx === 0}
@@ -928,6 +948,28 @@ export function PosManagerView({
 
             <hr className="border-slate-200" />
 
+            <div>
+              <label htmlFor="store-origin-district" className="block text-xs font-medium text-slate-700 mb-1">
+                Origin Kecamatan (Used for Multi-Courier Cek Ongkir)
+              </label>
+              <select
+                id="store-origin-district"
+                value={activeStore.originDistrictId ?? 'jkt-sawah-besar'}
+                onChange={(e) =>
+                  onUpdateStore({ ...activeStore, originDistrictId: e.target.value })
+                }
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500"
+              >
+                {INDONESIAN_DISTRICTS.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {formatDistrictLabel(d)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <hr className="border-slate-200" />
+
             <label className="flex items-start gap-3 cursor-pointer">
               <input
                 type="checkbox"
@@ -1035,6 +1077,28 @@ export function PosManagerView({
               </>
             )}
           </section>
+
+          {activeStore.requiresShipping && (
+            <div className="lg:col-span-12">
+              <CekOngkirCalculator
+                defaultOriginDistrictId={activeStore.originDistrictId ?? 'jkt-sawah-besar'}
+                actionButtonLabel="Add as Delivery Zone"
+                onSelectQuoteForStore={(quote: OngkirServiceQuote, routeLabel: string) => {
+                  const newZone: DeliveryZone = {
+                    id: `zone-${quote.id}-${Date.now()}`,
+                    label: `${quote.serviceName} (${quote.chargeableWeightKg} kg)`,
+                    distanceRange: routeLabel,
+                    fee: quote.totalFeeIDR,
+                    estimatedEta: quote.estimatedEtaLabel,
+                  };
+                  onUpdateStore({
+                    ...activeStore,
+                    deliveryZones: [...activeStore.deliveryZones, newZone],
+                  });
+                }}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -1214,8 +1278,11 @@ export function PosManagerView({
       {subTab === 'qrcode' && (
         <PosQrGeneratorPanel
           activeStore={activeStore}
+          currentAccount={currentAccount}
+          sessionToken={sessionToken}
           initialMode={qrSeed.mode}
           initialProductId={qrSeed.productId}
+          onMerchantCertificationSaved={onMerchantCertificationSaved}
         />
       )}
 
@@ -1228,6 +1295,18 @@ export function PosManagerView({
             setShowCsvModal(false);
           }}
           onClose={() => setShowCsvModal(false)}
+        />
+      )}
+
+      {modalTargetPayment && (
+        <PaymentMethodConfigModal
+          activeStore={activeStore}
+          targetMethod={modalTargetPayment}
+          canCertify={canCertifyMerchant}
+          sessionToken={sessionToken}
+          onUpdateStore={onUpdateStore}
+          onMerchantCertificationSaved={onMerchantCertificationSaved}
+          onClose={() => setConfigPaymentMethodId(null)}
         />
       )}
     </div>

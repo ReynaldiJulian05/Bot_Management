@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FileJson,
   Folder,
+  FolderInput,
   FolderPlus,
   HardDrive,
   Lock,
@@ -27,7 +28,13 @@ import {
   buildDriveSubfolderPlan,
   type ProvisionedDriveHierarchy,
 } from '../utils/driveFolderPlan';
-import { extractGoogleDriveFolderId } from '../utils/driveFolderId';
+import {
+  APP_PROGRAM_PARENT_FOLDER_ID,
+  DEFAULT_APP_PROGRAM_FOLDER_ID,
+  DRIVE_CONTAINER_NAME,
+  extractGoogleDriveFolderId,
+  validateDriveFolderMoveInput,
+} from '../utils/driveFolderId';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
 export interface UserDriveFolderIds {
@@ -40,7 +47,7 @@ export interface UserDriveFolderIds {
 
 interface DriveCloudViewProps {
   stores: StoreBot[];
-  activeStore: StoreBot;
+  activeStore?: StoreBot;
   archiveFiles: DriveArchiveFile[];
   googleUser: User | null;
   sessionToken: string | null;
@@ -85,9 +92,9 @@ const NODE_SERVICE_SNIPPET = `import { google } from 'googleapis';
 
 /**
  * TSNChatbot Google Drive Service Account Layer (Node.js)
- * - Centered on ONE master env var: GOOGLE_DRIVE_APP_STORAGE_ID
- * - Automatically creates & arranges Logs/, UserData/, Backups/, Accounts/, Notifications/
- *   and per-bot subfolders (<storeId>/) inside that single App Storage root folder.
+ * - Centered on AppProgram library folder ID: GOOGLE_DRIVE_APP_STORAGE_ID
+ * - Automatically creates & arranges AppStorage/, Logs/, UserData/, Backups/, Accounts/, Notifications/
+ *   and per-bot subfolders (<storeId>/) inside that AppProgram library folder.
  */
 const auth = new google.auth.GoogleAuth({
   credentials: JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON!),
@@ -170,6 +177,20 @@ export function DriveCloudView({
   const [copiedEnvSnippet, setCopiedEnvSnippet] = useState(false);
   const [arrangedEnvSnippet, setArrangedEnvSnippet] = useState('');
   const [verifiedRootName, setVerifiedRootName] = useState('');
+  const [moveSourceFolderId, setMoveSourceFolderId] = useState('');
+  const [moveDestinationFolderId, setMoveDestinationFolderId] = useState(
+    APP_PROGRAM_PARENT_FOLDER_ID
+  );
+  const [moveRenameInput, setMoveRenameInput] = useState('');
+  const [lastMovedResult, setLastMovedResult] = useState<{
+    movedName: string;
+    movedId: string;
+    movedLink: string;
+    destinationName: string;
+    destinationId: string;
+    destinationLink: string;
+    alreadyInDestination: boolean;
+  } | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmAction | null>(null);
 
   const buildDriveAuthHeaders = (includeJson = true): Record<string, string> => {
@@ -243,8 +264,8 @@ export function DriveCloudView({
     const previewPaths = plan.subfolders.map((s) => `${plan.containerName}/${s.displayPath}`);
 
     setPendingConfirm({
-      title: `Auto-Create ${label} in Google Drive?`,
-      description: `This will verify your 5 root folders (App Storage, Logs, UserData, Backups, Accounts) and automatically create ${plan.subfolders.length} subfolders inside ${
+      title: `Auto-Create ${label} in Google Drive (${DRIVE_CONTAINER_NAME})?`,
+      description: `This will verify your 5 root folders (AppStorage, Logs, UserData, Backups, Accounts) and automatically create ${plan.subfolders.length} subfolders inside ${
         googleUser?.email ?? 'your connected Google Drive'
       }. Existing folders are reused without overwriting any files.`,
       itemsList: previewPaths,
@@ -278,28 +299,22 @@ export function DriveCloudView({
   };
 
   const requestVerifyAndArrangeAppStorage = () => {
-    const cleanId = extractGoogleDriveFolderId(userFolderIds.AppStorage);
+    const cleanId =
+      extractGoogleDriveFolderId(userFolderIds.AppStorage) || DEFAULT_APP_PROGRAM_FOLDER_ID;
     if (!canProvisionDrive) {
       setActionError(
-        'Sign in with Google first to verify your App Storage Folder ID and auto-arrange folders inside it.'
-      );
-      return;
-    }
-    if (!cleanId) {
-      setActionError(
-        'Paste your Google Drive App Storage Folder ID (or its full Google Drive folder URL) above first.'
+        `Sign in with Google first to verify your ${DRIVE_CONTAINER_NAME} Folder ID and auto-arrange folders inside it.`
       );
       return;
     }
 
     const storeIds = stores.map((s) => s.id);
-    const plan = buildDriveSubfolderPlan(storeIds, { includeAccountsSubfolders: true });
 
     setPendingConfirm({
-      title: 'Verify App Storage Folder ID & Auto-Arrange All Subfolders?',
-      description: `This will verify folder ID "${cleanId}" directly on Google Drive and automatically create/arrange StoreConfigs, Logs, UserData, Backups, Accounts (owner & users), Notifications (digests), EnvTemplates (secret-free folder ID map), and all ${storeIds.length} store subfolders directly inside your App Storage folder.`,
+      title: `Verify ${DRIVE_CONTAINER_NAME} Folder ID & Auto-Arrange All Subfolders?`,
+      description: `This will verify ${DRIVE_CONTAINER_NAME} folder ID "${cleanId}" directly on Google Drive and automatically create/arrange AppStorage, Logs, UserData, Backups, Accounts (owner & users), Notifications (digests), EnvTemplates (secret-free folder ID map), and all ${storeIds.length} store subfolders directly inside ${DRIVE_CONTAINER_NAME}.`,
       itemsList: [
-        'StoreConfigs/ (+ per-store folders)',
+        'AppStorage/ (+ per-store folders)',
         'Logs/ (+ per-store folders)',
         'UserData/ (+ per-store folders)',
         'Backups/ (+ per-store folders)',
@@ -345,6 +360,94 @@ export function DriveCloudView({
     });
   };
 
+  const requestMoveExistingFolder = () => {
+    setActionError('');
+    setActionNotice('');
+
+    if (!canProvisionDrive) {
+      setActionError(
+        'Sign in with Google first to move a folder inside your Google Drive.'
+      );
+      return;
+    }
+
+    const validated = validateDriveFolderMoveInput({
+      sourceFolderId: moveSourceFolderId,
+      destinationParentId: moveDestinationFolderId,
+      newFolderName: moveRenameInput,
+    });
+
+    if (!validated.valid) {
+      setActionError(validated.error || 'Enter valid source and destination Google Drive folder IDs.');
+      return;
+    }
+
+    if (validated.destinationParentId !== moveDestinationFolderId) {
+      setMoveDestinationFolderId(validated.destinationParentId);
+    }
+    if (validated.sourceFolderId !== moveSourceFolderId) {
+      setMoveSourceFolderId(validated.sourceFolderId);
+    }
+
+    const itemsList = [
+      `Source Folder ID: ${validated.sourceFolderId}`,
+      `New Parent Folder (${DRIVE_CONTAINER_NAME}): ${validated.destinationParentId}`,
+      validated.newFolderName
+        ? `Rename folder to: ${validated.newFolderName}`
+        : 'Keep existing folder name unchanged',
+    ];
+
+    setPendingConfirm({
+      title: `Move Google Drive Folder Into ${DRIVE_CONTAINER_NAME}?`,
+      description: `This will relocate folder "${validated.sourceFolderId}" so it lives directly inside parent folder "${validated.destinationParentId}" (${DRIVE_CONTAINER_NAME}). All nested files and subfolders remain intact.`,
+      itemsList,
+      confirmLabel: 'Confirm Move in Google Drive',
+      run: async () => {
+        const res = await fetch('/api/drive/move-folder', {
+          method: 'POST',
+          headers: buildDriveAuthHeaders(true),
+          body: JSON.stringify({
+            sourceFolderId: validated.sourceFolderId,
+            destinationParentId: validated.destinationParentId,
+            newFolderName: validated.newFolderName,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Failed to move Google Drive folder.');
+        }
+
+        const moved = data.movedFolder as {
+          id: string;
+          name: string;
+          webViewLink: string;
+        };
+        const dest = data.destinationFolder as {
+          id: string;
+          name: string;
+          webViewLink: string;
+        };
+        const alreadyInDestination = Boolean(data.alreadyInDestination);
+
+        setLastMovedResult({
+          movedName: moved.name,
+          movedId: moved.id,
+          movedLink: moved.webViewLink,
+          destinationName: dest.name,
+          destinationId: dest.id,
+          destinationLink: dest.webViewLink,
+          alreadyInDestination,
+        });
+
+        setActionNotice(
+          alreadyInDestination
+            ? `Folder "${moved.name}" (${moved.id}) is already inside "${dest.name}" (${dest.id}).`
+            : `Moved folder "${moved.name}" (${moved.id}) directly inside "${dest.name}" (${dest.id}).`
+        );
+      },
+    });
+  };
+
   const requestBootstrapFolders = () => {
     requestProvisionSubfolders(
       stores.map((s) => s.id),
@@ -354,6 +457,7 @@ export function DriveCloudView({
   };
 
   const requestStoreBackup = () => {
+    if (!activeStore) return;
     const dateStamp = formatDateStamp(new Date());
     const { fileName, recordId } = buildDriveFileName({
       storeName: activeStore.storeName,
@@ -518,29 +622,31 @@ export function DriveCloudView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <select
-            aria-label="Choose store to back up"
-            value={activeStore.id}
-            onChange={(e) => onSelectStore(e.target.value)}
-            className="px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg"
-          >
-            {stores.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.id} — {s.storeName}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            disabled={busyAction}
-            onClick={requestStoreBackup}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${busyAction ? 'animate-spin' : ''}`} aria-hidden="true" />
-            Backup {activeStore.id} Snapshot
-          </button>
-        </div>
+        {activeStore && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <select
+              aria-label="Choose store to back up"
+              value={activeStore.id}
+              onChange={(e) => onSelectStore(e.target.value)}
+              className="px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg"
+            >
+              {stores.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.id} — {s.storeName}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={requestStoreBackup}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busyAction ? 'animate-spin' : ''}`} aria-hidden="true" />
+              Backup {activeStore.id} Snapshot
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Live Google Drive Account Connection & Private Folder Mapping */}
@@ -595,7 +701,7 @@ export function DriveCloudView({
           </div>
         </div>
 
-        {/* Master App Storage Folder ID + Auto-Arranged Child Folder Map */}
+        {/* Master AppProgram Folder ID + Auto-Arranged Child Folder Map */}
         <div className="pt-4 border-t border-slate-200 space-y-4">
           <div className="flex flex-col lg:flex-row lg:items-end gap-3">
             <div className="flex-1 min-w-0">
@@ -603,7 +709,7 @@ export function DriveCloudView({
                 htmlFor="drive-folder-AppStorage"
                 className="block text-xs font-semibold text-slate-800 mb-1"
               >
-                Master App Storage Folder ID (<span className="font-mono text-indigo-700">GOOGLE_DRIVE_APP_STORAGE_ID</span>)
+                Master {DRIVE_CONTAINER_NAME} Folder ID (<span className="font-mono text-indigo-700">GOOGLE_DRIVE_APP_STORAGE_ID</span>)
               </label>
               <input
                 id="drive-folder-AppStorage"
@@ -618,11 +724,11 @@ export function DriveCloudView({
                     AppStorage: extracted || val,
                   });
                 }}
-                placeholder="Paste your Google Drive App Storage Folder ID or full Drive folder URL..."
+                placeholder={DEFAULT_APP_PROGRAM_FOLDER_ID}
                 className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
               />
               <p className="text-[11px] text-slate-500 mt-1">
-                You only need this ONE folder ID. Click verify to check the ID live on Google Drive and auto-arrange Logs, UserData, Backups, Accounts, and Notifications inside it.
+                Active app folder <span className="font-mono text-slate-700">{DEFAULT_APP_PROGRAM_FOLDER_ID}</span> inside <span className="font-mono text-slate-700">{DRIVE_CONTAINER_NAME}</span> (<span className="font-mono text-slate-700">{APP_PROGRAM_PARENT_FOLDER_ID}</span>). Click verify to arrange <span className="font-mono">AppStorage</span>, <span className="font-mono">Logs</span>, <span className="font-mono">UserData</span>, <span className="font-mono">Backups</span>, <span className="font-mono">Accounts</span>, and <span className="font-mono">Notifications</span> inside it.
                 {verifiedRootName && (
                   <span className="ml-1.5 font-medium text-emerald-700">
                     Verified folder: {verifiedRootName}
@@ -639,7 +745,7 @@ export function DriveCloudView({
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <FolderPlus className="w-3.5 h-3.5" aria-hidden="true" />
-              Verify ID &amp; Auto-Arrange Inside App Storage
+              Verify ID &amp; Auto-Arrange Inside {DRIVE_CONTAINER_NAME}
             </button>
           </div>
 
@@ -663,7 +769,7 @@ export function DriveCloudView({
                   onChange={(e) =>
                     onUpdateUserFolderIds({ ...userFolderIds, [key]: e.target.value })
                   }
-                  placeholder="Auto-filled from App Storage"
+                  placeholder={`Auto-filled from ${DRIVE_CONTAINER_NAME}`}
                   className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:border-indigo-500"
                 />
               </div>
@@ -692,6 +798,122 @@ export function DriveCloudView({
               <pre className="text-[11px] font-mono overflow-x-auto whitespace-pre-wrap leading-relaxed text-slate-200">
                 {arrangedEnvSnippet}
               </pre>
+            </div>
+          )}
+        </div>
+
+        {/* Relocate Existing Google Drive Folder into AppProgram */}
+        <div
+          data-testid="drive-move-folder-panel"
+          className="pt-4 border-t border-slate-200 space-y-3"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                <FolderInput className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+                Relocate Existing Drive Folder Inside {DRIVE_CONTAINER_NAME}
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Move any other Google Drive folder directly inside <span className="font-mono text-slate-700">{DRIVE_CONTAINER_NAME}</span> (<span className="font-mono text-slate-700">{APP_PROGRAM_PARENT_FOLDER_ID}</span>) without losing files.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+            <div>
+              <label
+                htmlFor="drive-move-source"
+                className="block text-[11px] font-medium text-slate-600 mb-1"
+              >
+                Folder to Move (Source Folder ID or URL)
+              </label>
+              <input
+                id="drive-move-source"
+                data-testid="drive-move-source-input"
+                type="text"
+                value={moveSourceFolderId}
+                onChange={(e) => setMoveSourceFolderId(e.target.value)}
+                placeholder="Paste Drive folder ID or link"
+                className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="drive-move-destination"
+                className="block text-[11px] font-medium text-slate-600 mb-1"
+              >
+                Destination Parent Folder ({DRIVE_CONTAINER_NAME} ID)
+              </label>
+              <input
+                id="drive-move-destination"
+                data-testid="drive-move-destination-input"
+                type="text"
+                value={moveDestinationFolderId}
+                onChange={(e) => setMoveDestinationFolderId(e.target.value)}
+                placeholder={APP_PROGRAM_PARENT_FOLDER_ID}
+                className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="drive-move-rename"
+                className="block text-[11px] font-medium text-slate-600 mb-1"
+              >
+                Optional New Folder Name (Leave blank to keep)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="drive-move-rename"
+                  data-testid="drive-move-rename-input"
+                  type="text"
+                  value={moveRenameInput}
+                  onChange={(e) => setMoveRenameInput(e.target.value)}
+                  placeholder="Keep existing name"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:border-indigo-500"
+                />
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={requestMoveExistingFolder}
+                  data-testid="drive-move-folder-btn"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <FolderInput className="w-3.5 h-3.5" aria-hidden="true" />
+                  Move Folder
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {lastMovedResult && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2.5 text-xs text-emerald-900">
+              <span>
+                {lastMovedResult.alreadyInDestination ? 'Confirmed inside' : 'Relocated'}{' '}
+                <strong className="font-mono">{lastMovedResult.movedName}</strong> →{' '}
+                <strong className="font-mono">{lastMovedResult.destinationName}</strong>
+              </span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={lastMovedResult.movedLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold text-emerald-800 hover:underline"
+                >
+                  Open Moved Folder
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+                <a
+                  href={lastMovedResult.destinationLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold text-emerald-800 hover:underline"
+                >
+                  Open {DRIVE_CONTAINER_NAME}
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+              </div>
             </div>
           )}
         </div>
@@ -728,7 +950,7 @@ export function DriveCloudView({
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg"
               >
-                Open TSNChatbot_Cloud in Drive
+                Open {DRIVE_CONTAINER_NAME} in Drive
                 <ExternalLink className="w-3 h-3" aria-hidden="true" />
               </a>
             )}
@@ -1106,7 +1328,7 @@ export function DriveCloudView({
                 <strong className="text-slate-900">Create Service Account JSON Key:</strong> Under <em>IAM &amp; Admin → Service Accounts</em>, create <span className="font-mono">tsnchatbot-drive-sync</span>, generate a JSON key, and store it in <span className="font-mono">GOOGLE_SERVICE_ACCOUNT_JSON</span>.
               </li>
               <li>
-                <strong className="text-slate-900">Share Your 5 Root Folders:</strong> Share <em>App Storage</em>, <em>Logs</em>, <em>UserData</em>, <em>Backups</em>, and <em>Accounts</em> in Google Drive with your service account email as <strong>Editor</strong>.
+                <strong className="text-slate-900">Share AppProgram Library Folder:</strong> Share your <span className="font-mono">{DRIVE_CONTAINER_NAME}</span> (<span className="font-mono">{DEFAULT_APP_PROGRAM_FOLDER_ID}</span>) folder in Google Drive with your service account email as <strong>Editor</strong> so <span className="font-mono">AppStorage</span>, <span className="font-mono">Logs</span>, <span className="font-mono">UserData</span>, <span className="font-mono">Backups</span>, and <span className="font-mono">Accounts</span> are managed inside it.
               </li>
               <li>
                 <strong className="text-slate-900">Dynamic Bot &amp; Account Folders:</strong> Store your 5 folder IDs in <span className="font-mono">GOOGLE_DRIVE_*_ID</span> server secrets. Store bots create per-bot subfolders, while account profiles sync cleanly under <span className="font-mono">Accounts/owner/</span> and <span className="font-mono">Accounts/users/</span>.

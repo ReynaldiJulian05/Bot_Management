@@ -4,8 +4,14 @@ import type {
   OrderRecord,
   UserAccountProfile,
 } from '../types';
-import { getUtcDateKey } from './geminiUsageLogic';
 import { sanitizeSegment } from './driveNaming';
+
+export function getUtcDateKey(date: Date = new Date()): string {
+  const yyyy = date.getUTCFullYear();
+  const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(date.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
 
 export const DEFAULT_DAILY_BACKUP_SCHEDULE: DailyBackupScheduleConfig = {
   enabled: true,

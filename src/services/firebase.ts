@@ -122,8 +122,12 @@ export async function syncFirebaseUserToFirestore(
         email: profile.email,
         displayName: profile.displayName.slice(0, 100),
         role: strictRole,
+        accountCategory:
+          strictRole === 'owner'
+            ? 'platform_owner'
+            : profile.accountCategory ?? 'worker',
         status: 'active',
-        assignedStoreIds: strictRole === 'owner' ? ['*'] : profile.assignedStoreIds,
+        assignedStoreIds: strictRole === 'owner' ? ['*'] : [],
         ...(profile.whatsapp ? { whatsapp: profile.whatsapp.slice(0, 40) } : {}),
         ...(profile.contactEmail ? { contactEmail: profile.contactEmail.slice(0, 160) } : {}),
         ...(profile.businessNote ? { businessNote: profile.businessNote.slice(0, 200) } : {}),
@@ -161,11 +165,18 @@ export async function listFirestoreUsersAsOwner(): Promise<UserAccountProfile[]>
         email,
         displayName: typeof data.displayName === 'string' ? data.displayName : email,
         role: isOwnerEmail(email) ? 'owner' : 'user',
+        accountCategory: isOwnerEmail(email)
+          ? 'platform_owner'
+          : data.accountCategory === 'business_owner'
+            ? 'business_owner'
+            : 'worker',
         status: data.status === 'suspended' ? 'suspended' : 'active',
         authProvider: 'google',
         assignedStoreIds: Array.isArray(data.assignedStoreIds)
           ? data.assignedStoreIds.map(String)
-          : ['*'],
+          : isOwnerEmail(email)
+            ? ['*']
+            : [],
         whatsapp: typeof data.whatsapp === 'string' ? data.whatsapp : undefined,
         businessNote: typeof data.businessNote === 'string' ? data.businessNote : undefined,
         driveAccountFileId:

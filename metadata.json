@@ -1,8 +1,6 @@
 {
   "name": "TSNChatbot",
-  "description": "Multi-tenant Discord AI chatbot control station, retail POS manager, expedition tracker, and Google Drive log archive for small businesses.",
+  "description": "Multi-tenant Discord store bot control station, retail POS manager, expedition tracker, and Google Drive log archive for small businesses.",
   "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

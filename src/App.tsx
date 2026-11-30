@@ -16,31 +16,29 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import {
-  INITIAL_DRIVE_ARCHIVE,
-  INITIAL_ORDERS,
-  INITIAL_STORES,
-  INITIAL_SYSTEM_ACTIVITY_LOGS,
-  INITIAL_WEBHOOKS,
-  INITIAL_WEBHOOK_LOGS,
-} from './data/seedStores';
 import type {
+  AccountCategory,
   AccountStatus,
   BotHealthStatus,
   DailyBackupRunRecord,
   DiscordWebhookEndpoint,
   DriveArchiveFile,
+  ExploreDemoCredentials,
+  FormSubmissionSecurityTelemetry,
   LowStockDigestDeliveryLog,
   LowStockDigestDeliveryMode,
   LowStockDigestItemSummary,
   LowStockDigestTriggerSource,
   LowStockEmailDigestConfig,
+  MerchantPaymentCertification,
   OrderRecord,
   StoreBot,
+  StoreCreationRequest,
   SystemActivityCategory,
   SystemActivityLogEntry,
   UserAccountProfile,
   WebhookEventLogEntry,
+  WorkerBindingRecord,
   WorkspaceNavTab,
 } from './types';
 import {
@@ -59,8 +57,16 @@ import {
   deleteAccountAsOwner,
   exchangeFirebaseIdToken,
   fetchAllAccountsAsOwner,
+  fetchAuthorizedStores,
+  fetchSecurityActivityLogsApi,
+  fetchSecurityTelemetryApi,
+  fetchStoreCreationRequestsApi,
+  fetchWorkerBindingsApi,
   loginWithEmailPassword,
+  logoutServerSession,
+  provisionExploreDemoApi,
   registerPublicAccount,
+  resumeBoundWorkerSession,
   setOwnerBackupPasswordApi,
   syncAccountToDriveAsOwner,
   updateAccountAsOwner,
@@ -82,9 +88,15 @@ import { ExpeditionTrackerView } from './components/ExpeditionTrackerView';
 import { DriveCloudView, type UserDriveFolderIds } from './components/DriveCloudView';
 import { ArchitectureGuideView } from './components/ArchitectureGuideView';
 import { StoreAnalyticsView } from './components/StoreAnalyticsView';
-import { AuthGateView } from './components/AuthGateView';
+import { AuthGateView, type PublicRegisterPayload } from './components/AuthGateView';
 import { AccountManagementView } from './components/AccountManagementView';
 import { AccountSettingsView } from './components/AccountSettingsView';
+import { DemoSandboxBanner } from './components/DemoSandboxBanner';
+import { KeyboardShortcutsGuide } from './components/KeyboardShortcutsGuide';
+import {
+  resolveGlobalKeyboardShortcut,
+  type GlobalShortcutAction,
+} from './utils/keyboardShortcutsLogic';
 import {
   applyOrderStockDeduction,
   evaluateFleetLowStockAlerts,
@@ -96,6 +108,10 @@ import {
 } from './utils/lowStockEmailDigest';
 import { formatIDR } from './utils/posLogic';
 import {
+  DEFAULT_APP_PROGRAM_FOLDER_ID,
+  DRIVE_CONTAINER_NAME,
+} from './utils/driveFolderId';
+import {
   buildDriveSubfolderPlan,
   type ProvisionedDriveHierarchy,
 } from './utils/driveFolderPlan';
@@ -104,6 +120,7 @@ import {
   canAccessTab,
   getAccessibleStoreIds,
   getDefaultTabForRole,
+  resolveAccountCategory,
 } from './utils/rbacLogic';
 import {
   applyBulkStoreStatusUpdate,
@@ -136,30 +153,35 @@ const BREADCRUMB_LABELS: Record<WorkspaceNavTab, string> = {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceNavTab>('station');
-  const [stores, setStores] = useState<StoreBot[]>(INITIAL_STORES);
-  const [activeStoreId, setActiveStoreId] = useState<string>(INITIAL_STORES[0].id);
-  const [orders, setOrders] = useState<OrderRecord[]>(INITIAL_ORDERS);
-  const [archiveFiles, setArchiveFiles] = useState<DriveArchiveFile[]>(INITIAL_DRIVE_ARCHIVE);
-  const [webhooks, setWebhooks] = useState<DiscordWebhookEndpoint[]>(INITIAL_WEBHOOKS);
-  const [webhookLogs, setWebhookLogs] = useState<WebhookEventLogEntry[]>(INITIAL_WEBHOOK_LOGS);
-  const [systemActivityLogs, setSystemActivityLogs] = useState<SystemActivityLogEntry[]>(
-    INITIAL_SYSTEM_ACTIVITY_LOGS
-  );
+  const [stores, setStores] = useState<StoreBot[]>([]);
+  const [activeStoreId, setActiveStoreId] = useState<string>('');
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [archiveFiles, setArchiveFiles] = useState<DriveArchiveFile[]>([]);
+  const [webhooks, setWebhooks] = useState<DiscordWebhookEndpoint[]>([]);
+  const [webhookLogs, setWebhookLogs] = useState<WebhookEventLogEntry[]>([]);
+  const [systemActivityLogs, setSystemActivityLogs] = useState<SystemActivityLogEntry[]>([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [shortcutsGuideOpen, setShortcutsGuideOpen] = useState(false);
   const [trackingSeed, setTrackingSeed] = useState<{ courier?: string; awb?: string }>({});
 
-  // Authenticated Account + RBAC + Firebase / Drive State (tokens kept strictly in JS memory)
+  // Authenticated Account + Multi-Tenant RBAC + Security Telemetry (tokens strictly in memory)
   const [currentAccount, setCurrentAccount] = useState<UserAccountProfile | null>(null);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [managedAccounts, setManagedAccounts] = useState<UserAccountProfile[]>([]);
+  const [workerBindings, setWorkerBindings] = useState<WorkerBindingRecord[]>([]);
+  const [storeRequests, setStoreRequests] = useState<StoreCreationRequest[]>([]);
+  const [securityTelemetry, setSecurityTelemetry] = useState<FormSubmissionSecurityTelemetry[]>([]);
   const [isLoadingAccounts, setIsLoadingAccounts] = useState(false);
+  const [isCheckingAutoLogin, setIsCheckingAutoLogin] = useState(true);
   const [authError, setAuthError] = useState('');
+  const [demoSandboxCredentials, setDemoSandboxCredentials] =
+    useState<ExploreDemoCredentials | null>(null);
 
   const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [userFolderIds, setUserFolderIds] = useState<UserDriveFolderIds>({
-    AppStorage: '',
+    AppStorage: DEFAULT_APP_PROGRAM_FOLDER_ID,
     Logs: '',
     UserData: '',
     Backups: '',
@@ -192,9 +214,24 @@ export default function App() {
   const [digestLogs, setDigestLogs] = useState<LowStockDigestDeliveryLog[]>([]);
   const [isSendingDigest, setIsSendingDigest] = useState(false);
 
-  // Startup Firestore connectivity probe
+  // Startup Firestore probe + Bound Worker Auto-Login Cookie Resume (active only after first sign-in)
   useEffect(() => {
     void testFirestoreConnection();
+    let active = true;
+    void resumeBoundWorkerSession()
+      .then((res) => {
+        if (!active || !res) return;
+        setCurrentAccount(res.account);
+        setSessionToken(res.token);
+        setActiveTab(getDefaultTabForRole(res.account));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setIsCheckingAutoLogin(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const refreshManagedAccounts = useCallback(async (tokenOverride?: string) => {
@@ -212,11 +249,74 @@ export default function App() {
         return [...accountRecords, ...nonAccount];
       });
     } catch {
-      // Non-owner or expired session
+      // Worker or expired session
     } finally {
       setIsLoadingAccounts(false);
     }
   }, [sessionToken]);
+
+  const refreshMultiTenantState = useCallback(
+    async (tokenOverride?: string, categoryOverride?: AccountCategory) => {
+      const token = tokenOverride ?? sessionToken;
+      if (!token) return;
+      try {
+        const authorizedStores = await fetchAuthorizedStores(token);
+        setStores((prev) => {
+          if (authorizedStores.length === 0) return prev;
+          const map = new Map(prev.map((s) => [s.id, s]));
+          for (const srvStore of authorizedStores) {
+            map.set(srvStore.id, srvStore);
+          }
+          return Array.from(map.values());
+        });
+      } catch {
+        // Keep local seed if endpoint unavailable
+      }
+
+      const activeCategory =
+        categoryOverride ??
+        (currentAccount ? resolveAccountCategory(currentAccount) : 'worker');
+      if (activeCategory === 'worker') {
+        setWorkerBindings([]);
+        setStoreRequests([]);
+        setSecurityTelemetry([]);
+        return;
+      }
+
+      const [bindingsRes, reqRes, telRes, secLogsRes] = await Promise.allSettled([
+        fetchWorkerBindingsApi(token),
+        fetchStoreCreationRequestsApi(token),
+        fetchSecurityTelemetryApi(token),
+        fetchSecurityActivityLogsApi(token),
+      ]);
+      if (bindingsRes.status === 'fulfilled') {
+        setWorkerBindings(bindingsRes.value);
+      }
+      if (reqRes.status === 'fulfilled') {
+        setStoreRequests(reqRes.value);
+      }
+      if (telRes.status === 'fulfilled') {
+        setSecurityTelemetry(telRes.value);
+      }
+      if (secLogsRes.status === 'fulfilled' && secLogsRes.value.length > 0) {
+        setSystemActivityLogs((prev) => {
+          const mergedMap = new Map<string, SystemActivityLogEntry>();
+          for (const srvEntry of secLogsRes.value) {
+            mergedMap.set(srvEntry.id, srvEntry);
+          }
+          for (const localEntry of prev) {
+            if (!mergedMap.has(localEntry.id)) {
+              mergedMap.set(localEntry.id, localEntry);
+            }
+          }
+          return Array.from(mergedMap.values())
+            .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+            .slice(0, 150);
+        });
+      }
+    },
+    [sessionToken, currentAccount]
+  );
 
   const recordSystemActivity = useCallback(
     (params: {
@@ -236,9 +336,17 @@ export default function App() {
     [currentAccount?.email, googleUser?.email]
   );
 
-  // Sync owner recipient email, low-stock email digest logs, and Owner master Drive App Storage ID on Owner login
+  // Sync scoped multi-tenant state + Owner alerts/Drive master ID whenever session changes
   useEffect(() => {
-    if (!currentAccount || currentAccount.role !== 'owner' || !sessionToken) return;
+    if (!currentAccount || !sessionToken) return;
+    const category = resolveAccountCategory(currentAccount);
+    void refreshMultiTenantState(sessionToken, category);
+
+    if (category === 'platform_owner' || category === 'business_owner') {
+      void refreshManagedAccounts(sessionToken);
+    }
+
+    if (currentAccount.role !== 'owner') return;
     const preferredEmail = currentAccount.contactEmail || currentAccount.email;
     setLowStockEmailConfig((prev) =>
       prev.recipientEmail ? prev : { ...prev, recipientEmail: preferredEmail }
@@ -249,9 +357,7 @@ export default function App() {
         setDigestProviderLabel(status.providerLabel);
         setDigestLogs(status.logs);
       })
-      .catch(() => {
-        // Keep current defaults if status endpoint is unreachable
-      });
+      .catch(() => {});
 
     void fetch('/api/drive/owner-master-id', {
       headers: { Authorization: `Bearer ${sessionToken}` },
@@ -266,7 +372,7 @@ export default function App() {
         }
       })
       .catch(() => {});
-  }, [currentAccount, sessionToken]);
+  }, [currentAccount, sessionToken, refreshManagedAccounts, refreshMultiTenantState]);
 
   const dispatchLowStockDigest = useCallback(
     async (
@@ -338,9 +444,9 @@ export default function App() {
             setCurrentAccount(session.account);
             setSessionToken(session.token);
             setActiveTab((prev) =>
-              canAccessTab(session.account.role, prev)
+              canAccessTab(session.account, prev)
                 ? prev
-                : getDefaultTabForRole(session.account.role)
+                : getDefaultTabForRole(session.account)
             );
             if (session.driveArchive) {
               setArchiveFiles((prev) => [
@@ -349,7 +455,8 @@ export default function App() {
               ]);
             }
             void syncFirebaseUserToFirestore(session.account).catch(() => {});
-            if (session.account.role === 'owner') {
+            const cat = resolveAccountCategory(session.account);
+            if (cat === 'platform_owner' || cat === 'business_owner') {
               void refreshManagedAccounts(session.token);
             }
           } catch (err) {
@@ -383,7 +490,7 @@ export default function App() {
 
       setCurrentAccount(session.account);
       setSessionToken(session.token);
-      setActiveTab(getDefaultTabForRole(session.account.role));
+      setActiveTab(getDefaultTabForRole(session.account));
 
       if (session.driveArchive) {
         setArchiveFiles((prev) => [
@@ -392,7 +499,6 @@ export default function App() {
         ]);
       }
 
-      // Sync verified profile into Firestore /users/{uid}
       void syncFirebaseUserToFirestore(session.account).catch(() => {});
 
       if (session.account.role === 'owner') {
@@ -403,8 +509,8 @@ export default function App() {
             includeAccountsSubfolders: true,
           });
           setDriveSubfolderPrompt({
-            title: 'Auto-Create TSNChatbot Folders & Subfolders in Your Google Drive?',
-            description: `Create TSNChatbot_Cloud with all 5 root folders (App Storage, Logs, UserData, Backups, Accounts) and ${plan.subfolders.length} subfolders for your store bots and accounts inside ${user.email ?? 'your Google Drive'}.`,
+            title: `Auto-Create ${DRIVE_CONTAINER_NAME} Folders & Subfolders in Your Google Drive?`,
+            description: `Create ${DRIVE_CONTAINER_NAME} (${DEFAULT_APP_PROGRAM_FOLDER_ID}) with all 5 root folders (AppStorage, Logs, UserData, Backups, Accounts) and ${plan.subfolders.length} subfolders for your store bots and accounts inside ${user.email ?? 'your Google Drive'}.`,
             storeIds: allStoreIds,
             includeAccountsSubfolders: true,
           });
@@ -424,33 +530,46 @@ export default function App() {
     const session = await loginWithEmailPassword(email, password);
     setCurrentAccount(session.account);
     setSessionToken(session.token);
-    setActiveTab(getDefaultTabForRole(session.account.role));
-    if (session.account.role === 'owner') {
+    setActiveTab(getDefaultTabForRole(session.account));
+    const cat = resolveAccountCategory(session.account);
+    if (cat === 'platform_owner' || cat === 'business_owner') {
       void refreshManagedAccounts(session.token);
     }
   };
 
-  const handleRegisterPublicUser = async (input: {
-    displayName: string;
-    email: string;
-    password: string;
-    whatsapp?: string;
-    businessNote?: string;
-  }) => {
+  const handleRegisterPublicUser = async (input: PublicRegisterPayload) => {
     setAuthError('');
     const session = await registerPublicAccount(input);
+    setDemoSandboxCredentials(null);
     setCurrentAccount(session.account);
     setSessionToken(session.token);
-    setActiveTab(getDefaultTabForRole(session.account.role));
+    setActiveTab(getDefaultTabForRole(session.account));
     if (session.driveArchive) {
       setArchiveFiles((prev) => [session.driveArchive!, ...prev]);
     }
-    recordSystemActivity({
-      category: 'account_registered',
-      title: 'Public Store User Registered',
-      detail: `${session.account.displayName} (${session.account.email}) registered as Store User and archived profile to Accounts/users/.`,
-      actorOverride: session.account.email,
-    });
+  };
+
+  const handleExploreDemo = async () => {
+    setAuthError('');
+    const session = await provisionExploreDemoApi();
+    setDemoSandboxCredentials(session.demoCredentials);
+    setCurrentAccount(session.account);
+    setSessionToken(session.token);
+    setActiveStoreId(session.demoCredentials.storeId);
+    setActiveTab(getDefaultTabForRole(session.account));
+  };
+
+  const handleSwitchDemoRole = (targetRole: 'business_owner' | 'worker') => {
+    if (!demoSandboxCredentials) return;
+    const nextEntry =
+      targetRole === 'business_owner'
+        ? demoSandboxCredentials.businessOwner
+        : demoSandboxCredentials.storeStaff;
+    setCurrentAccount(nextEntry.account);
+    setSessionToken(nextEntry.token);
+    setActiveStoreId(demoSandboxCredentials.storeId);
+    setActiveTab(getDefaultTabForRole(nextEntry.account));
+    setMobileMenuOpen(false);
   };
 
   const handleSignOut = async () => {
@@ -459,9 +578,18 @@ export default function App() {
     } catch {
       // Ignore if signed in via password only
     }
+    await logoutServerSession();
     setCurrentAccount(null);
     setSessionToken(null);
+    setDemoSandboxCredentials(null);
+    setStores([]);
+    setActiveStoreId('');
+    setOrders([]);
     setManagedAccounts([]);
+    setWorkerBindings([]);
+    setStoreRequests([]);
+    setSecurityTelemetry([]);
+    setSystemActivityLogs([]);
     setGoogleUser(null);
     setDriveAccessToken(null);
     setProvisionedHierarchy(null);
@@ -651,40 +779,180 @@ export default function App() {
     });
   };
 
-  // RBAC-filtered navigation & store access
+  // Strict Multi-Tenant RBAC-filtered navigation & store isolation
   const visibleNavItems = useMemo(() => {
     if (!currentAccount) return [];
-    return NAV_ITEMS.filter((item) => canAccessTab(currentAccount.role, item.id));
+    return NAV_ITEMS.filter((item) => canAccessTab(currentAccount, item.id));
   }, [currentAccount]);
 
   const accessibleStores = useMemo(() => {
-    if (!currentAccount) return stores;
-    const allowedIds = getAccessibleStoreIds(
-      currentAccount,
-      stores.map((s) => s.id)
-    );
+    if (!currentAccount) return [];
+    const allowedIds = getAccessibleStoreIds(currentAccount, stores);
     return stores.filter((s) => allowedIds.includes(s.id));
   }, [currentAccount, stores]);
 
+  const accessibleStoreIdSet = useMemo(
+    () => new Set(accessibleStores.map((s) => s.id)),
+    [accessibleStores]
+  );
+
+  const accessibleOrders = useMemo(
+    () => orders.filter((o) => accessibleStoreIdSet.has(o.storeId)),
+    [orders, accessibleStoreIdSet]
+  );
+
+  const accessibleArchiveFiles = useMemo(() => {
+    if (!currentAccount) return [];
+    if (resolveAccountCategory(currentAccount) === 'platform_owner') {
+      return archiveFiles;
+    }
+    return archiveFiles.filter(
+      (f) => !f.storeId || accessibleStoreIdSet.has(f.storeId)
+    );
+  }, [archiveFiles, accessibleStoreIdSet, currentAccount]);
+
+  const accessibleWebhooks = useMemo(
+    () => webhooks.filter((w) => accessibleStoreIdSet.has(w.storeId)),
+    [webhooks, accessibleStoreIdSet]
+  );
+
+  const accessibleWebhookLogs = useMemo(
+    () => webhookLogs.filter((l) => accessibleStoreIdSet.has(l.storeId)),
+    [webhookLogs, accessibleStoreIdSet]
+  );
+
+  const accessibleSystemActivityLogs = useMemo(() => {
+    if (!currentAccount) return [];
+    if (resolveAccountCategory(currentAccount) === 'platform_owner') {
+      return systemActivityLogs;
+    }
+    const actorEmailLower = currentAccount.email.trim().toLowerCase();
+    const actorNameLower = currentAccount.displayName.trim().toLowerCase();
+    return systemActivityLogs.filter((entry) => {
+      if (entry.storeId) {
+        return accessibleStoreIdSet.has(entry.storeId);
+      }
+      const entryActor = (entry.actor ?? '').trim().toLowerCase();
+      return entryActor === actorEmailLower || entryActor === actorNameLower;
+    });
+  }, [systemActivityLogs, accessibleStoreIdSet, currentAccount]);
+
   const effectiveActiveTab: WorkspaceNavTab = currentAccount
-    ? canAccessTab(currentAccount.role, activeTab)
+    ? canAccessTab(currentAccount, activeTab)
       ? activeTab
-      : getDefaultTabForRole(currentAccount.role)
+      : getDefaultTabForRole(currentAccount)
     : 'station';
 
-  const activeStore =
-    accessibleStores.find((s) => s.id === activeStoreId) ??
-    accessibleStores[0] ??
-    stores[0];
+  const activeStore = accessibleStores.find((s) => s.id === activeStoreId) ?? accessibleStores[0];
 
-  const handleNavigate = (tab: WorkspaceNavTab, storeId?: string) => {
-    if (currentAccount && !canAccessTab(currentAccount.role, tab)) {
-      return;
-    }
-    if (storeId) setActiveStoreId(storeId);
-    setActiveTab(tab);
-    setMobileMenuOpen(false);
-  };
+  const handleNavigate = useCallback(
+    (tab: WorkspaceNavTab, storeId?: string) => {
+      if (currentAccount && !canAccessTab(currentAccount, tab)) {
+        return;
+      }
+      if (storeId) setActiveStoreId(storeId);
+      setActiveTab(tab);
+      setMobileMenuOpen(false);
+    },
+    [currentAccount]
+  );
+
+  const visibleNavTabIds = useMemo(
+    () => visibleNavItems.map((item) => item.id),
+    [visibleNavItems]
+  );
+
+  const executeGlobalShortcutAction = useCallback(
+    (action: GlobalShortcutAction) => {
+      if (!currentAccount) return;
+      if (action.type === 'navigate') {
+        handleNavigate(action.tab);
+        return;
+      }
+      if (action.type === 'toggle_guide') {
+        setShortcutsGuideOpen((prev) => !prev);
+        return;
+      }
+      if (action.type === 'close_guide') {
+        setShortcutsGuideOpen(false);
+        return;
+      }
+      if (action.type === 'focus_store_search') {
+        if (canAccessTab(currentAccount, 'station')) {
+          setActiveTab('station');
+          setMobileMenuOpen(false);
+          window.setTimeout(() => {
+            const storeSearch = document.querySelector<HTMLInputElement>(
+              '[data-testid="station-store-search-input"]'
+            );
+            if (storeSearch) {
+              storeSearch.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              storeSearch.focus();
+              storeSearch.select();
+            }
+          }, 60);
+        } else {
+          const fallbackInput = document.querySelector<HTMLInputElement>(
+            'main input[type="search"], main input[type="text"]'
+          );
+          fallbackInput?.focus();
+        }
+        return;
+      }
+      if (action.type === 'focus_global_search') {
+        if (canAccessTab(currentAccount, 'station')) {
+          setActiveTab('station');
+          setMobileMenuOpen(false);
+          window.setTimeout(() => {
+            const globalSearch = document.querySelector<HTMLInputElement>(
+              '[data-testid="station-global-search-input"]'
+            );
+            if (globalSearch) {
+              globalSearch.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              globalSearch.focus();
+              globalSearch.select();
+            }
+          }, 60);
+        }
+      }
+    },
+    [currentAccount, handleNavigate]
+  );
+
+  useEffect(() => {
+    if (!currentAccount) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const tagName = target?.tagName?.toLowerCase() ?? '';
+      const isTypingInInput =
+        tagName === 'input' ||
+        tagName === 'textarea' ||
+        tagName === 'select' ||
+        Boolean(target?.isContentEditable);
+
+      const action = resolveGlobalKeyboardShortcut(
+        {
+          key: event.key,
+          code: event.code,
+          altKey: event.altKey,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+          shiftKey: event.shiftKey,
+        },
+        {
+          allowedTabs: visibleNavTabIds,
+          isTypingInInput,
+          isGuideOpen: shortcutsGuideOpen,
+        }
+      );
+      if (!action) return;
+      event.preventDefault();
+      executeGlobalShortcutAction(action);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [currentAccount, visibleNavTabIds, shortcutsGuideOpen, executeGlobalShortcutAction]);
 
   const handleUpdateStore = (updated: StoreBot) => {
     const previousStore = stores.find((s) => s.id === updated.id);
@@ -707,21 +975,40 @@ export default function App() {
     }
   };
 
-  const handleAddStore = (newStore: StoreBot) => {
-    if (currentAccount?.role !== 'owner') return;
-    setStores((prev) => [...prev, newStore]);
+  const handleMerchantCertificationSaved = useCallback(
+    (storeId: string, certification: MerchantPaymentCertification) => {
+      setStores((prev) =>
+        prev.map((s) =>
+          s.id === storeId ? { ...s, merchantPaymentCertification: certification } : s
+        )
+      );
+      recordSystemActivity({
+        category: 'qr_merchant_certified',
+        title: 'Certified Merchant Payment QR Saved',
+        detail: `Certified ${certification.acquirerName} (${certification.mode}) for store ${storeId}.`,
+        storeId,
+      });
+    },
+    [recordSystemActivity]
+  );
+
+  const handleStoreProvisioned = (newStore: StoreBot) => {
+    setStores((prev) => {
+      const withoutDup = prev.filter((s) => s.id !== newStore.id);
+      return [...withoutDup, newStore];
+    });
     setActiveStoreId(newStore.id);
     recordSystemActivity({
       category: 'store_created',
-      title: 'Store Bot Created',
-      detail: `Registered ${newStore.storeName} (${newStore.id}) for owner ${newStore.ownerName} (${newStore.requiresShipping ? 'Physical shipping' : 'Digital fulfillment'}).`,
+      title: 'Store Bot Approved & Provisioned',
+      detail: `Provisioned ${newStore.storeName} (${newStore.id}) for owner ${newStore.ownerName}.`,
       storeId: newStore.id,
       storeName: newStore.storeName,
     });
-    if (driveAccessToken) {
+    if (driveAccessToken && currentAccount?.role === 'owner') {
       setDriveSubfolderPrompt({
-        title: `Auto-Create Google Drive Subfolders for ${newStore.id}?`,
-        description: `Create dedicated subfolders for ${newStore.storeName} (${newStore.id}) inside App Storage, Logs, UserData, and Backups in your connected Google Drive.`,
+        title: `Auto-Create ${DRIVE_CONTAINER_NAME} Subfolders for ${newStore.id}?`,
+        description: `Create dedicated subfolders for ${newStore.storeName} (${newStore.id}) inside ${DRIVE_CONTAINER_NAME}/AppStorage, Logs, UserData, and Backups in your connected Google Drive.`,
         storeIds: [newStore.id],
         includeAccountsSubfolders: false,
       });
@@ -746,7 +1033,8 @@ export default function App() {
   };
 
   const handleAddWebhook = (endpoint: DiscordWebhookEndpoint) => {
-    if (currentAccount?.role !== 'owner') return;
+    if (!currentAccount || resolveAccountCategory(currentAccount) === 'worker') return;
+    if (!accessibleStoreIdSet.has(endpoint.storeId)) return;
     setWebhooks((prev) => [endpoint, ...prev]);
     recordSystemActivity({
       category: 'webhook_registered',
@@ -758,42 +1046,41 @@ export default function App() {
   };
 
   const handleToggleWebhook = (webhookId: string) => {
-    if (currentAccount?.role !== 'owner') return;
+    if (!currentAccount || resolveAccountCategory(currentAccount) === 'worker') return;
     const target = webhooks.find((hook) => hook.id === webhookId);
+    if (!target || !accessibleStoreIdSet.has(target.storeId)) return;
     setWebhooks((prev) =>
       prev.map((hook) =>
         hook.id === webhookId ? { ...hook, enabled: !hook.enabled } : hook
       )
     );
-    if (target) {
-      const nextEnabled = !target.enabled;
-      recordSystemActivity({
-        category: 'webhook_toggled',
-        title: nextEnabled ? 'Webhook Enabled' : 'Webhook Paused',
-        detail: `${nextEnabled ? 'Re-enabled' : 'Paused'} Discord webhook ${target.label} for ${target.storeName}.`,
-        storeId: target.storeId,
-        storeName: target.storeName,
-      });
-    }
+    const nextEnabled = !target.enabled;
+    recordSystemActivity({
+      category: 'webhook_toggled',
+      title: nextEnabled ? 'Webhook Enabled' : 'Webhook Paused',
+      detail: `${nextEnabled ? 'Re-enabled' : 'Paused'} Discord webhook ${target.label} for ${target.storeName}.`,
+      storeId: target.storeId,
+      storeName: target.storeName,
+    });
   };
 
   const handleDeleteWebhook = (webhookId: string) => {
-    if (currentAccount?.role !== 'owner') return;
+    if (!currentAccount || resolveAccountCategory(currentAccount) === 'worker') return;
     const target = webhooks.find((hook) => hook.id === webhookId);
+    if (!target || !accessibleStoreIdSet.has(target.storeId)) return;
     setWebhooks((prev) => prev.filter((hook) => hook.id !== webhookId));
-    if (target) {
-      recordSystemActivity({
-        category: 'webhook_deleted',
-        title: 'Webhook Removed',
-        detail: `Removed Discord webhook ${target.label} from ${target.storeName}.`,
-        storeId: target.storeId,
-        storeName: target.storeName,
-      });
-    }
+    recordSystemActivity({
+      category: 'webhook_deleted',
+      title: 'Webhook Removed',
+      detail: `Removed Discord webhook ${target.label} from ${target.storeName}.`,
+      storeId: target.storeId,
+      storeName: target.storeName,
+    });
   };
 
   const handleTestWebhook = async (webhook: DiscordWebhookEndpoint) => {
-    if (currentAccount?.role !== 'owner') return;
+    if (!currentAccount || resolveAccountCategory(currentAccount) === 'worker') return;
+    if (!accessibleStoreIdSet.has(webhook.storeId)) return;
     const entry = await dispatchDiscordWebhook(
       webhook,
       'test_ping',
@@ -831,7 +1118,8 @@ export default function App() {
   };
 
   const handleUpdateStoreStatus = (storeId: string, status: BotHealthStatus) => {
-    if (currentAccount?.role !== 'owner') return;
+    if (!currentAccount || resolveAccountCategory(currentAccount) === 'worker') return;
+    if (!accessibleStoreIdSet.has(storeId)) return;
     const targetStore = stores.find((s) => s.id === storeId);
     setStores((prev) =>
       prev.map((s) => (s.id === storeId ? { ...s, status } : s))
@@ -861,8 +1149,13 @@ export default function App() {
   };
 
   const handleBulkUpdateStoreStatus = (storeIds: string[], status: BotHealthStatus) => {
-    if (currentAccount?.role !== 'owner') return;
-    const { updatedStores, changedStores } = applyBulkStoreStatusUpdate(stores, storeIds, status);
+    if (!currentAccount || resolveAccountCategory(currentAccount) === 'worker') return;
+    const allowedTargetIds = storeIds.filter((id) => accessibleStoreIdSet.has(id));
+    const { updatedStores, changedStores } = applyBulkStoreStatusUpdate(
+      stores,
+      allowedTargetIds,
+      status
+    );
     if (changedStores.length === 0) return;
 
     setStores(updatedStores);
@@ -1009,7 +1302,18 @@ export default function App() {
     setActiveTab('tracking');
   };
 
-  // Unauthenticated gate: show Login & Public Store User Registration screen
+  // Brief check for bound-worker auto-login cookie on initial mount
+  if (!currentAccount && isCheckingAutoLogin) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="bg-white border border-slate-200 rounded-xl px-6 py-5 text-xs font-medium text-slate-600 shadow-sm">
+          Checking authenticated workspace session...
+        </div>
+      </div>
+    );
+  }
+
+  // Unauthenticated gate: show Login & Two-Role KYC Registration screen
   if (!currentAccount) {
     return (
       <AuthGateView
@@ -1018,11 +1322,20 @@ export default function App() {
         onGoogleSignIn={handleGoogleSignIn}
         onEmailPasswordLogin={handleEmailPasswordLogin}
         onRegisterPublicUser={handleRegisterPublicUser}
+        onExploreDemo={handleExploreDemo}
       />
     );
   }
 
-  const isOwner = currentAccount.role === 'owner';
+  const accountCategory = resolveAccountCategory(currentAccount);
+  const isOwner = accountCategory === 'platform_owner';
+  const isBusinessManager = accountCategory === 'platform_owner' || accountCategory === 'business_owner';
+  const roleShortLabel =
+    accountCategory === 'platform_owner'
+      ? 'Platform Owner'
+      : accountCategory === 'business_owner'
+        ? 'Business Owner'
+        : 'Bound Worker';
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
@@ -1061,7 +1374,7 @@ export default function App() {
 
         {/* Active Store Quick Switcher + Signed-in Account Footer */}
         <div className="p-4 border-t border-slate-200 space-y-3">
-          {accessibleStores.length > 0 && (
+          {accessibleStores.length > 0 && activeStore && (
             <div className="space-y-1.5">
               <label
                 htmlFor="sidebar-store-select"
@@ -1100,7 +1413,7 @@ export default function App() {
                 {currentAccount.email}
               </p>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                {isOwner ? 'Owner / Admin (Full Access)' : 'Store User (Stock & Social)'}
+                {roleShortLabel} ({accessibleStores.length} {accessibleStores.length === 1 ? 'bot' : 'bots'})
               </p>
             </div>
 
@@ -1222,10 +1535,10 @@ export default function App() {
 
           <div className="flex items-center gap-3 shrink-0">
             <span className="hidden md:inline text-xs font-medium text-slate-600">
-              {isOwner ? 'Owner / Admin' : 'Store User'} ·{' '}
+              {roleShortLabel} ·{' '}
               <span className="font-mono text-slate-800">{currentAccount.email}</span>
             </span>
-            {effectiveActiveTab !== 'simulator' && (
+            {effectiveActiveTab !== 'simulator' && activeStore && (
               <button
                 type="button"
                 onClick={() => handleNavigate('simulator')}
@@ -1239,14 +1552,25 @@ export default function App() {
 
         {/* Active View Viewport */}
         <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-8 py-6 sm:py-8">
-          {effectiveActiveTab === 'station' && isOwner && (
+          {demoSandboxCredentials && currentAccount.isDemoAccount && (
+            <DemoSandboxBanner
+              demoCredentials={demoSandboxCredentials}
+              activeCategory={accountCategory}
+              onSwitchRole={handleSwitchDemoRole}
+            />
+          )}
+
+          {effectiveActiveTab === 'station' && isBusinessManager && (
             <ControlStationView
-              stores={stores}
-              orders={orders}
-              archiveFiles={archiveFiles}
-              webhooks={webhooks}
-              webhookLogs={webhookLogs}
-              systemActivityLogs={systemActivityLogs}
+              currentAccount={currentAccount}
+              stores={accessibleStores}
+              orders={accessibleOrders}
+              archiveFiles={accessibleArchiveFiles}
+              webhooks={accessibleWebhooks}
+              webhookLogs={accessibleWebhookLogs}
+              systemActivityLogs={accessibleSystemActivityLogs}
+              storeRequests={storeRequests}
+              securityTelemetry={securityTelemetry}
               lowStockEmailConfig={lowStockEmailConfig}
               digestProviderMode={digestProviderMode}
               digestProviderLabel={digestProviderLabel}
@@ -1258,7 +1582,8 @@ export default function App() {
               onSelectStore={setActiveStoreId}
               onNavigate={handleNavigate}
               onOpenOrderTracking={handleOpenOrderTrackingFromStation}
-              onAddStore={handleAddStore}
+              onStoreProvisioned={handleStoreProvisioned}
+              onRefreshMultiTenantState={() => refreshMultiTenantState()}
               onUpdateStoreStatus={handleUpdateStoreStatus}
               onBulkUpdateStoreStatus={handleBulkUpdateStoreStatus}
               onAddWebhook={handleAddWebhook}
@@ -1269,56 +1594,90 @@ export default function App() {
               onUpdateLowStockEmailConfig={setLowStockEmailConfig}
               onSendManualLowStockDigest={handleSendManualLowStockDigest}
               onBackupArchivesCreated={handleBackupArchivesCreated}
+              onArchiveCreated={handleArchiveCreated}
             />
           )}
 
-          {effectiveActiveTab === 'analytics' && isOwner && (
-            <StoreAnalyticsView
-              stores={stores}
-              activeStoreId={activeStore.id}
-              orders={orders}
-              archiveFiles={archiveFiles}
-              onSelectStore={setActiveStoreId}
-              onOpenDriveLogs={() => handleNavigate('drive')}
-            />
-          )}
-
-          {effectiveActiveTab === 'pos' && (
-            accessibleStores.length > 0 ? (
-              <PosManagerView
+          {effectiveActiveTab === 'analytics' && isBusinessManager && (
+            activeStore ? (
+              <StoreAnalyticsView
                 stores={accessibleStores}
-                activeStore={activeStore}
-                sessionToken={sessionToken}
+                activeStoreId={activeStore.id}
+                orders={accessibleOrders}
+                archiveFiles={accessibleArchiveFiles}
                 onSelectStore={setActiveStoreId}
-                onUpdateStore={handleUpdateStore}
+                onOpenDriveLogs={() => handleNavigate('drive')}
               />
             ) : (
-              <section className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
+              <section
+                data-testid="zero-stores-notice"
+                className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2"
+              >
                 <h1 className="text-lg font-semibold text-slate-900">
-                  No Stores Assigned Yet
+                  No Isolated Store Bots Active Yet
                 </h1>
                 <p className="text-sm text-slate-600 max-w-md mx-auto">
-                  The Owner/Admin has not assigned any stores to your account yet. Ask the owner to assign one or more stores in Account Management.
+                  Only approved Business Owner stores or Worker accounts bound with a Special Binding Code can access store bots. Request a Store Bot inside Main Station.
                 </p>
               </section>
             )
           )}
 
-          {effectiveActiveTab === 'simulator' && accessibleStores.length > 0 && (
-            <DiscordSimulatorView
-              stores={accessibleStores}
-              activeStore={activeStore}
-              sessionToken={sessionToken}
-              onSelectStore={setActiveStoreId}
-              onOrderCreated={handleOrderCreated}
-              onArchiveCreated={handleArchiveCreated}
-              onOpenTracking={handleOpenTracking}
-            />
+          {effectiveActiveTab === 'pos' && (
+            activeStore ? (
+              <PosManagerView
+                stores={accessibleStores}
+                activeStore={activeStore}
+                currentAccount={currentAccount}
+                sessionToken={sessionToken}
+                onSelectStore={setActiveStoreId}
+                onUpdateStore={handleUpdateStore}
+                onMerchantCertificationSaved={handleMerchantCertificationSaved}
+              />
+            ) : (
+              <section
+                data-testid="zero-stores-notice"
+                className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2"
+              >
+                <h1 className="text-lg font-semibold text-slate-900">
+                  No Store / Bot Bound to Your Account
+                </h1>
+                <p className="text-sm text-slate-600 max-w-md mx-auto">
+                  For strict tenant isolation, users without an approved store or bound worker code cannot view or access other stores. Contact your Business Owner for a binding code or request a new Store Bot.
+                </p>
+              </section>
+            )
+          )}
+
+          {effectiveActiveTab === 'simulator' && (
+            activeStore ? (
+              <DiscordSimulatorView
+                stores={accessibleStores}
+                activeStore={activeStore}
+                sessionToken={sessionToken}
+                onSelectStore={setActiveStoreId}
+                onOrderCreated={handleOrderCreated}
+                onArchiveCreated={handleArchiveCreated}
+                onOpenTracking={handleOpenTracking}
+              />
+            ) : (
+              <section
+                data-testid="zero-stores-notice"
+                className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2"
+              >
+                <h1 className="text-lg font-semibold text-slate-900">
+                  No Store Bot Available to Simulate
+                </h1>
+                <p className="text-sm text-slate-600 max-w-md mx-auto">
+                  Bind your account to an active store first before launching the Discord Bot Simulator.
+                </p>
+              </section>
+            )
           )}
 
           {effectiveActiveTab === 'tracking' && (
             <ExpeditionTrackerView
-              orders={orders}
+              orders={accessibleOrders}
               sessionToken={sessionToken}
               initialCourier={trackingSeed.courier}
               initialAwb={trackingSeed.awb}
@@ -1328,7 +1687,7 @@ export default function App() {
           {effectiveActiveTab === 'drive' && isOwner && (
             <DriveCloudView
               stores={stores}
-              activeStore={activeStore}
+              activeStore={activeStore ?? stores[0]}
               archiveFiles={archiveFiles}
               googleUser={googleUser}
               sessionToken={sessionToken}
@@ -1363,24 +1722,41 @@ export default function App() {
             />
           )}
 
-          {effectiveActiveTab === 'architecture' && isOwner && (
-            <ArchitectureGuideView
-              stores={stores}
-              activeStore={activeStore}
-              sessionToken={sessionToken}
-              onSelectStore={setActiveStoreId}
-              onUpdateStore={handleUpdateStore}
-            />
+          {effectiveActiveTab === 'architecture' && isBusinessManager && (
+            activeStore ? (
+              <ArchitectureGuideView
+                stores={accessibleStores}
+                activeStore={activeStore}
+                sessionToken={sessionToken}
+                onSelectStore={setActiveStoreId}
+                onUpdateStore={handleUpdateStore}
+              />
+            ) : (
+              <section className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
+                <h1 className="text-lg font-semibold text-slate-900">
+                  No Owned Store Bots Configured Yet
+                </h1>
+                <p className="text-sm text-slate-600 max-w-md mx-auto">
+                  Submit and receive Platform Owner approval for a Store Bot before configuring Discord bot tokens.
+                </p>
+              </section>
+            )
           )}
 
-          {effectiveActiveTab === 'accounts' && isOwner && (
+          {effectiveActiveTab === 'accounts' && isBusinessManager && (
             <AccountManagementView
               currentAccount={currentAccount}
+              sessionToken={sessionToken}
               accounts={managedAccounts}
-              stores={stores}
+              stores={accessibleStores}
+              workerBindings={workerBindings}
+              storeRequests={storeRequests}
+              securityTelemetry={securityTelemetry}
               isLoading={isLoadingAccounts}
               driveConnected={Boolean(driveAccessToken)}
               onRefreshAccounts={() => refreshManagedAccounts()}
+              onRefreshMultiTenantState={() => refreshMultiTenantState()}
+              onStoreProvisioned={handleStoreProvisioned}
               onUpdateAccount={handleOwnerUpdateAccount}
               onSyncAccountToDrive={handleOwnerSyncAccountDrive}
               onDeleteAccount={handleOwnerDeleteAccount}
@@ -1427,7 +1803,9 @@ export default function App() {
               {buildDriveSubfolderPlan(driveSubfolderPrompt.storeIds, {
                 includeAccountsSubfolders: driveSubfolderPrompt.includeAccountsSubfolders,
               }).subfolders.map((item) => (
-                <p key={item.displayPath}>TSNChatbot_Cloud/{item.displayPath}</p>
+                <p key={item.displayPath}>
+                  {DRIVE_CONTAINER_NAME}/{item.displayPath}
+                </p>
               ))}
             </div>
 
@@ -1461,6 +1839,15 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Floating bottom-right Keyboard Shortcuts Info Guide */}
+      <KeyboardShortcutsGuide
+        isOpen={shortcutsGuideOpen}
+        allowedTabs={visibleNavTabIds}
+        onToggle={() => setShortcutsGuideOpen((prev) => !prev)}
+        onClose={() => setShortcutsGuideOpen(false)}
+        onTriggerShortcut={executeGlobalShortcutAction}
+      />
     </div>
   );
 }
