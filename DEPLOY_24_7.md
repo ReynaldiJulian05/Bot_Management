@@ -38,16 +38,42 @@ Configure these variables:
 
 ---
 
-## Option 1: Managed Node.js Website Hosting (Render, Railway, Fly.io, DigitalOcean App Platform, cPanel Node.js)
+## Option 1: Render.com (Recommended Managed Node.js Hosting)
 
-1. Push this repository to GitHub (make sure `.env` is NOT committed).
-2. Create a new **Web Service** linked to your GitHub repo with:
-   - **Runtime:** Node.js 22
+This repository includes a GitHub-safe `render.yaml` Blueprint (zero secrets committed) so you can deploy directly from GitHub:
+
+### Method A — Deploy Automatically via `render.yaml` Blueprint (Fastest)
+1. Push your repository to GitHub (`.gitignore` already blocks `.env` so secrets are never uploaded).
+2. Log in to [dashboard.render.com](https://dashboard.render.com) -> click **New +** -> **Blueprint** -> select your GitHub repository.
+3. Render automatically reads `render.yaml`, configures Node 22 (`npm install && npm run build`, `npm start`, `/api/health`), auto-generates `TOKEN_ENCRYPTION_KEY` and `AUTH_SESSION_SECRET`, and prompts you to enter your private keys (`GEMINI_API_KEY`, `RESEND_API_KEY`, `APP_URL`, etc.).
+4. Click **Apply** and wait for the build to turn **Live**.
+
+### Method B — Manual Web Service Setup on Render.com
+1. In [dashboard.render.com](https://dashboard.render.com), click **New +** -> **Web Service** -> connect your GitHub repository.
+2. Fill in the build & start settings:
+   - **Runtime:** `Node`
    - **Build Command:** `npm install && npm run build`
-   - **Start Command:** `npm start` (runs `NODE_ENV=production node server.js`)
+   - **Start Command:** `npm start`
    - **Health Check Path:** `/api/health`
-3. Paste your environment variables (`GEMINI_API_KEY`, `TOKEN_ENCRYPTION_KEY`, `APP_URL`, etc.) into the provider's Secrets/Env Vars panel.
-4. Choose an Always-On / Starter plan (avoid free sleep tiers if you need 24/7 uptime) and attach your custom domain (automatic HTTPS SSL included).
+3. Open **Environment** -> click **Add from .env** to bulk-paste your variables (never commit real secret values to GitHub):
+   - `NODE_VERSION=22`
+   - `NODE_ENV=production`
+   - `TOKEN_ENCRYPTION_KEY` (use Render's **Generate** button or paste a 32+ char / 64-hex secret)
+   - `AUTH_SESSION_SECRET` (use Render's **Generate** button or paste a 32+ char secret)
+   - `APP_URL=https://<your-service-name>.onrender.com` (update after first deploy)
+   - `GEMINI_API_KEY=<your-gemini-api-key>` (for official NIB/SIUP lookup)
+   - `RESEND_API_KEY=<your-resend-api-key>` (optional; for live verification & alert emails)
+   - `NOTIFICATION_FROM_EMAIL=TSNChatbot Alerts <onboarding@resend.dev>`
+   - `GOOGLE_DRIVE_APP_STORAGE_ID=1_aA3HWwC2QVJhBtoFkdMNIxCSUl7y4uB`
+   - Optional: `GOOGLE_SERVICE_ACCOUNT_JSON`, `OWNER_ADMIN_PASSWORD`
+   *(Do not set `PORT` manually on Render—Render injects `PORT` automatically and `server.js` listens on `process.env.PORT`.)*
+4. Click **Create Web Service** (or **Save, rebuild, and deploy**).
+5. After Render gives you your live URL (e.g. `https://tsnchatbot.onrender.com`):
+   - Set `APP_URL` to that exact `https://...onrender.com` URL in Render **Environment**.
+   - Add `<your-service-name>.onrender.com` to **Firebase Console -> Authentication -> Settings -> Authorized domains** so Google Sign-In works on Render.
+6. **Note on Persistence & 24/7 Uptime**: Render's Free tier spins down after 15 minutes of inactivity and resets local disk on redeploys. For 24/7 uptime and persistent local vault/account files, upgrade to Render **Starter** and attach a small Persistent Disk mounted at `/opt/render/project/src/data` (or rely on Google Drive sync).
+
+*(The same Build/Start commands and `/api/health` path also work on Railway, Fly.io, DigitalOcean App Platform, and cPanel Node.js.)*
 
 ---
 

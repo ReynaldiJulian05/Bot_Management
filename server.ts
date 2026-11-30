@@ -53,6 +53,7 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
 
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '25mb' }));
 
   // Safe HTTP security headers (explicitly omitting X-Frame-Options for iframe preview compatibility)

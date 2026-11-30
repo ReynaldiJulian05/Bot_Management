@@ -13,6 +13,7 @@ import {
   computeWorkspaceMessageCount,
   resolveDiscordPresenceStatus,
 } from '../src/utils/discordActivitySyncLogic';
+import { parseEnvTokenVaultKey } from './vaultKeyLogic';
 
 const VAULT_DIR = path.resolve(process.cwd(), 'data', 'vault');
 const MASTER_KEY_FILE = path.join(VAULT_DIR, '.token-master.key');
@@ -27,9 +28,10 @@ interface VaultKeyResolution {
 
 function resolveOrProvisionVaultKey(): VaultKeyResolution {
   const rawEnv = (process.env.TOKEN_ENCRYPTION_KEY ?? '').trim();
-  if (HEX_64_PATTERN.test(rawEnv)) {
+  const parsedEnvKey = parseEnvTokenVaultKey(rawEnv);
+  if (parsedEnvKey) {
     return {
-      key: Buffer.from(rawEnv, 'hex'),
+      key: parsedEnvKey.key,
       source: 'env',
       ignoredInvalidEnvKey: false,
     };
@@ -38,7 +40,7 @@ function resolveOrProvisionVaultKey(): VaultKeyResolution {
   const ignoredInvalidEnvKey = rawEnv.length > 0;
   if (ignoredInvalidEnvKey) {
     console.warn(
-      '[TSNChatbot Vault] Ignoring invalid TOKEN_ENCRYPTION_KEY format (must be 64 hex chars). Using auto-managed AES-256-GCM key instead.'
+      '[TSNChatbot Vault] Ignoring invalid TOKEN_ENCRYPTION_KEY (must be at least 32 characters or 64 hex chars). Using auto-managed AES-256-GCM key instead.'
     );
   }
 

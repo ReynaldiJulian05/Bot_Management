@@ -464,7 +464,11 @@ class MultiTenantSecurityService {
 
     let deliveryMode: 'live_resend' | 'sandbox_outbox' = 'sandbox_outbox';
     const resendApiKey = (process.env.RESEND_API_KEY ?? '').trim();
-    const fromEmail = (process.env.RESEND_FROM_EMAIL ?? 'onboarding@resend.dev').trim();
+    const fromEmail = (
+      process.env.NOTIFICATION_FROM_EMAIL ??
+      process.env.RESEND_FROM_EMAIL ??
+      'TSNChatbot Alerts <onboarding@resend.dev>'
+    ).trim();
 
     if (resendApiKey) {
       try {
@@ -787,7 +791,11 @@ class MultiTenantSecurityService {
 
     // Optional live email to Platform Owner if RESEND_API_KEY configured
     const resendApiKey = (process.env.RESEND_API_KEY ?? '').trim();
-    const fromEmail = (process.env.RESEND_FROM_EMAIL ?? 'onboarding@resend.dev').trim();
+    const fromEmail = (
+      process.env.NOTIFICATION_FROM_EMAIL ??
+      process.env.RESEND_FROM_EMAIL ??
+      'TSNChatbot Alerts <onboarding@resend.dev>'
+    ).trim();
     if (resendApiKey) {
       void fetch('https://api.resend.com/emails', {
         method: 'POST',
